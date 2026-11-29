@@ -358,15 +358,215 @@ function up -d "根据系统已安装的包管理器统一更新系统和工具"
         echo ""
     end
 
+    function __up_fisher_update
+        set -l fish_cfg_dir "$HOME/.config/fish"
+        if set -q __fish_config_dir; and test -n "$__fish_config_dir"
+            set fish_cfg_dir "$__fish_config_dir"
+        end
+        set -l cache_dir "$HOME/.cache/fish"
+        if set -q XDG_CACHE_HOME; and test -n "$XDG_CACHE_HOME"
+            set cache_dir "$XDG_CACHE_HOME/fish"
+        end
+        set -l rev_cache "$cache_dir/fisher_revs"
+        set -l manifest "$fish_cfg_dir/fish_plugins"
+
+        set -l installed (fisher list 2>/dev/null)
+        set -l manifest_items
+        if test -f "$manifest"
+            for line in (string collect < "$manifest" | string split \n)
+                set line (string trim -- "$line")
+                if test -n "$line"; and not string match -qr '^#' -- "$line"
+                    set -a manifest_items "$line"
+                end
+            end
+        end
+
+        set -l target_plugins $installed
+        set -l sync_needed false
+        if test (count $manifest_items) -gt 0
+            set target_plugins $manifest_items
+            if test (count $installed) -eq 0
+                set sync_needed true
+            else
+                set -l norm_installed (printf '%s\n' $installed | string lower | sort -u | string join ',')
+                set -l norm_manifest (printf '%s\n' $manifest_items | string lower | sort -u | string join ',')
+                if test "$norm_installed" != "$norm_manifest"
+                    set sync_needed true
+                end
+            end
+        end
+
+        if test (count $target_plugins) -eq 0
+            echo "未检测到需要更新的 Fisher 插件。"
+            return 0
+        end
+
+        # 无 git 时退化为 7 天周期更新，避免每次重复拉取压缩包
+        if not type -q git
+            set -l ts_cache "$cache_dir/fisher_last_update"
+            set -l now (command date +%s)
+            set -l last 0
+            if test -f "$ts_cache"
+                set last (string trim < "$ts_cache")
+            end
+            if test "$sync_needed" = "false"; and string match -qr '^[0-9]+$' -- "$last"; and test (math "$now - $last") -lt 604800
+                echo "Fisher 插件 7 天内已更新过，本次跳过。"
+                return 0
+            end
+            fisher update
+            and begin
+                command mkdir -p "$cache_dir"
+                echo "$now" > "$ts_cache"
+            end
+            return $status
+        end
+
+        set -l tab (printf '\t')
+        set -l cached_keys
+        set -l cached_shas
+        if test -f "$rev_cache"
+            for line in (string collect < "$rev_cache" | string split \n)
+                set -l kv (string split --max 1 -- "$tab" "$line")
+                if test (count $kv) -eq 2
+                    set -a cached_keys (string lower -- "$kv[1]")
+                    set -a cached_shas "$kv[2]"
+                end
+            end
+        end
+
+        set -l check_args
+        set -l expected_remote 0
+        set -l new_keys
+        set -l new_shas
+        set -l changed_plugins
+
+        for p in $target_plugins
+            set -l key (string lower -- "$p")
+            if string match -qr '^(~|/)' -- "$p"
+                set -l local_dir (string replace -r '^~' "$HOME" -- "$p")
+                if test -d "$local_dir/.git"
+                    set -l sha (command git -C "$local_dir" rev-parse HEAD 2>/dev/null)
+                    if test -n "$sha"
+                        set -a new_keys "$key"
+                        set -a new_shas "$sha"
+                        continue
+                    end
+                end
+                set -a changed_plugins "$p"
+                continue
+            end
+
+            set -l parts (string split --max 1 '@' -- "$p")
+            set -l repo $parts[1]
+            set -l ref HEAD
+            if test (count $parts) -ge 2; and test -n "$parts[2]"
+                set ref $parts[2]
+            end
+
+            if string match -qr '^[0-9a-fA-F]{7,40}$' -- "$ref"
+                set -a new_keys "$key"
+                set -a new_shas "$ref"
+                continue
+            end
+
+            set -l url "https://github.com/$repo.git"
+            if string match -qr '^https?://' -- "$repo"
+                set url "$repo"
+            else if string match -qr '^gitlab\.com/' -- "$repo"
+                set url "https://$repo.git"
+            end
+            set expected_remote (math $expected_remote + 1)
+            set -a check_args "$p" "$url" "$ref"
+        end
+
+        set -l remote_checked 0
+        if test $expected_remote -gt 0
+            set -l results (printf '%s\0' $check_args | command xargs -0 -n 3 -P 3 sh -c '
+                p="$1"; url="$2"; ref="$3"
+                out=$(GIT_TERMINAL_PROMPT=0 timeout 10 git ls-remote -- "$url" "$ref" 2>/dev/null) || \
+                    out=$(GIT_TERMINAL_PROMPT=0 timeout 10 git ls-remote -- "$url" "$ref" 2>/dev/null) || exit 0
+                sha=$(printf "%s\n" "$out" | head -n1 | cut -f1)
+                [ -n "$sha" ] && printf "%s\t%s\n" "$p" "$sha"
+            ' _)
+
+            for row in $results
+                set -l kv (string split --max 1 -- "$tab" "$row")
+                if test (count $kv) -eq 2
+                    set remote_checked (math $remote_checked + 1)
+                    set -a new_keys (string lower -- "$kv[1]")
+                    set -a new_shas "$kv[2]"
+                end
+            end
+
+            if test $remote_checked -eq 0; and test "$sync_needed" = "false"; and test (count $changed_plugins) -eq 0
+                echo "警告: 无法检查 Fisher 插件远程更新（网络超时或无法连接远程仓库），跳过本次更新。"
+                return 0
+            end
+            if test $remote_checked -lt $expected_remote
+                echo "警告: 部分插件未能检查远程状态 ($remote_checked/$expected_remote)，已跳过失败项。"
+            end
+        end
+
+        if test "$sync_needed" = "false"
+            for p in $target_plugins
+                set -l key (string lower -- "$p")
+                set -l n_idx (contains -i -- "$key" $new_keys)
+                if test -z "$n_idx"
+                    continue
+                end
+                set -l o_idx (contains -i -- "$key" $cached_keys)
+                if test -z "$o_idx"; or test "$cached_shas[$o_idx]" != "$new_shas[$n_idx]"
+                    set -a changed_plugins "$p"
+                end
+            end
+
+            if test (count $changed_plugins) -eq 0
+                echo "所有 Fisher 插件均为最新版本。"
+                return 0
+            end
+        end
+
+        set -l update_ok false
+        if test "$sync_needed" = "true"; or test (count $changed_plugins) -eq (count $target_plugins)
+            fisher update
+            and set update_ok true
+        else
+            echo "检测到有更新的插件: "(string join ', ' -- $changed_plugins)
+            fisher update $changed_plugins
+            and set update_ok true
+        end
+
+        if test "$update_ok" = "true"
+            command mkdir -p "$cache_dir"
+            set -l tmp_cache "$rev_cache.tmp"
+            printf '' > "$tmp_cache"
+            for p in $target_plugins
+                set -l key (string lower -- "$p")
+                set -l sha ""
+                set -l n_idx (contains -i -- "$key" $new_keys)
+                set -l o_idx (contains -i -- "$key" $cached_keys)
+                if test -n "$n_idx"
+                    set sha "$new_shas[$n_idx]"
+                else if test -n "$o_idx"
+                    set sha "$cached_shas[$o_idx]"
+                end
+                if test -n "$sha"
+                    printf '%s\t%s\n' "$key" "$sha" >> "$tmp_cache"
+                end
+            end
+            command mv -f "$tmp_cache" "$rev_cache"
+        end
+    end
+
     # 6. Fisher
     if type -q fisher
         __up_banner $step "Fisher Plugins Update"
-        fisher update
+        __up_fisher_update
         set step (math $step + 1)
         echo ""
     end
 
-    functions -e __up_banner
+    functions -e __up_banner __up_fisher_update
 end
 
 function dsns -d "Docker 容器内存统计与主机占用汇总"
