@@ -52,6 +52,34 @@ git clone https://github.com/eallion/dotfiles.git && cd dotfiles
 ./install.sh bash
 ```
 
+#### 仅更新 Aliases
+
+如果已部署环境，仅需同步最新的别名与快捷函数（下载后自动 `source` 生效）：
+
+**1. GitHub 源（海外推荐 / 默认）：**
+
+- Fish
+```fish
+mkdir -p ~/.config/fish/functions && curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/.config/fish/functions/aliases.fish -o ~/.config/fish/functions/aliases.fish && source ~/.config/fish/functions/aliases.fish
+```
+
+- Bash
+```bash
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/.aliases -o ~/.aliases && source ~/.aliases
+```
+
+**2. CNB 镜像源（国内推荐）：**
+
+- Fish
+```fish
+mkdir -p ~/.config/fish/functions && curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.config/fish/functions/aliases.fish -o ~/.config/fish/functions/aliases.fish && source ~/.config/fish/functions/aliases.fish
+```
+
+- Bash
+```bash
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.aliases -o ~/.aliases && source ~/.aliases
+```
+
 #### 安装模式
 
 可以通过第二个参数指定安装模式，自动化安装流程：
