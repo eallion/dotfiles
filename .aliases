@@ -206,17 +206,148 @@ alias dcup='docker compose up -d'
 alias dcupf='docker compose up -d --force-recreate'
 
 # Container Operations
-alias dps='docker ps -a'
 alias dpsa='docker ps -a'
-alias dpsr='docker ps'
-alias dpse='docker ps -a --filter "status=exited"'
-alias dpsi='docker ps -aq'
-alias dpsn='docker ps -a --format "{{.Names}}"'
-alias dpsin='docker ps -a --format "table {{.ID}}\t{{.Names}}"'
-alias dpss='docker ps -a --format "table {{.Names}}\t{{.Status}}"'
-alias dpsp='docker ps -a --format "table {{.Names}}\t{{.Ports}}"'
-alias dpsf='docker ps -a --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"'
-alias dpsj='docker ps -a --format "{{json .}}"'
+unalias dps 2>/dev/null
+dps() {
+    local show_all=true
+    local filter_exited=false
+    local json_mode=false
+    local need_size=false
+    local has_format=false
+    local has_quiet=false
+    local has_all=false
+    local has_size=false
+    local expect_val=false
+    local docker_args=()
+    local cols=()
+    local arg ch fc i
+
+    for arg in "$@"; do
+        if [[ "$expect_val" == true ]]; then
+            docker_args+=("$arg")
+            expect_val=false
+            continue
+        fi
+
+        case "$arg" in
+            -h|--help|help)
+                cat <<'EOF'
+用法: dps [组合参数] [docker ps 原生参数...]
+
+范围与模式:
+  a  全部容器 (默认)
+  r  仅运行中容器 (不带 -a)
+  e  仅已退出容器 (--filter status=exited)
+  f  精简总览 (展开为 inmsp: ID/名称/镜像/状态/端口)
+  j  JSON 行输出 (--format "{{json .}}")
+
+字段字母 (按输入顺序排列; 1个字段无表头, 多个字段自动加 table 表头):
+  i  {{.ID}}          n  {{.Names}}       m  {{.Image}}
+  s  {{.Status}}      p  {{.Ports}}       c  {{.Command}}
+  t  {{.CreatedAt}}   u  {{.RunningFor}}  w  {{.Networks}}
+  v  {{.Mounts}}      z  {{.Size}} (自动附加 --size)
+
+示例: dps n | dps ni | dps spni | dps r ni | dps rf | dps -n 5
+EOF
+                return 0
+                ;;
+            -f|--filter|--format|-n|--last)
+                [[ "$arg" == "--format" ]] && has_format=true
+                docker_args+=("$arg")
+                expect_val=true
+                ;;
+            -*)
+                [[ "$arg" == --format=* ]] && has_format=true
+                [[ "$arg" == "-q" || "$arg" == "--quiet" || "$arg" =~ ^-[alqs]*q[alqs]*$ ]] && has_quiet=true
+                [[ "$arg" == "-a" || "$arg" == "--all" || "$arg" =~ ^-[alqs]*a[alqs]*$ ]] && has_all=true
+                [[ "$arg" == "-s" || "$arg" == "--size" || "$arg" =~ ^-[alqs]*s[alqs]*$ ]] && has_size=true
+                docker_args+=("$arg")
+                ;;
+            *)
+                for ((i = 0; i < ${#arg}; i++)); do
+                    ch="${arg:i:1}"
+                    case "$ch" in
+                        a) show_all=true ;;
+                        r) show_all=false ;;
+                        e)
+                            show_all=true
+                            filter_exited=true
+                            ;;
+                        j) json_mode=true ;;
+                        f)
+                            for fc in i n m s p; do
+                                if [[ " ${cols[*]} " != *" $fc "* ]]; then
+                                    cols+=("$fc")
+                                fi
+                            done
+                            ;;
+                        i|n|m|s|p|c|t|u|w|v|z)
+                            [[ "$ch" == "z" ]] && need_size=true
+                            if [[ " ${cols[*]} " != *" $ch "* ]]; then
+                                cols+=("$ch")
+                            fi
+                            ;;
+                        *)
+                            echo "未知参数字符 '$ch' (来自 '$arg')，运行 'dps --help' 查看说明" >&2
+                            return 1
+                            ;;
+                    esac
+                done
+                ;;
+        esac
+    done
+
+    if [[ "$expect_val" == true ]]; then
+        echo "错误: 参数缺少对应值" >&2
+        return 1
+    fi
+
+    local final_args=()
+    if [[ "$show_all" == true && "$has_a" == false ]]; then
+        final_args+=(-a)
+    fi
+    if [[ "$filter_exited" == true ]]; then
+        final_args+=(--filter "status=exited")
+    fi
+    if [[ "$need_size" == true && "$has_size" == false ]]; then
+        final_args+=(--size)
+    fi
+    final_args+=("${docker_args[@]}")
+
+    if [[ "$has_format" == false && "$has_quiet" == false ]]; then
+        if [[ "$json_mode" == true ]]; then
+            final_args+=(--format "{{json .}}")
+        elif [[ ${#cols[@]} -gt 0 ]]; then
+            local tpl="" field=""
+            for ch in "${cols[@]}"; do
+                case "$ch" in
+                    i) field='{{.ID}}' ;;
+                    n) field='{{.Names}}' ;;
+                    m) field='{{.Image}}' ;;
+                    s) field='{{.Status}}' ;;
+                    p) field='{{.Ports}}' ;;
+                    c) field='{{.Command}}' ;;
+                    t) field='{{.CreatedAt}}' ;;
+                    u) field='{{.RunningFor}}' ;;
+                    w) field='{{.Networks}}' ;;
+                    v) field='{{.Mounts}}' ;;
+                    z) field='{{.Size}}' ;;
+                esac
+                if [[ -z "$tpl" ]]; then
+                    tpl="$field"
+                else
+                    tpl="${tpl}\\t${field}"
+                fi
+            done
+            if [[ ${#cols[@]} -ge 2 ]]; then
+                tpl="table $tpl"
+            fi
+            final_args+=(--format "$tpl")
+        fi
+    fi
+
+    docker ps "${final_args[@]}"
+}
 alias dim='docker images'
 alias dexec='docker exec -it'
 alias dstopall='docker stop $(docker ps -q)'

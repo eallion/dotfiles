@@ -136,17 +136,7 @@ abbr --add dcudf docker compose up -d --force-recreate
 abbr --add dcuf docker compose up -d --force-recreate
 abbr --add dcup docker compose up -d
 abbr --add dcupf docker compose up -d --force-recreate
-abbr --add dps docker ps -a
 abbr --add dpsa docker ps -a
-abbr --add dpsr docker ps
-abbr --add dpse 'docker ps -a --filter "status=exited"'
-abbr --add dpsi docker ps -aq
-abbr --add dpsn 'docker ps -a --format "{{.Names}}"'
-abbr --add dpsin 'docker ps -a --format "table {{.ID}}\t{{.Names}}"'
-abbr --add dpss 'docker ps -a --format "table {{.Names}}\t{{.Status}}"'
-abbr --add dpsp 'docker ps -a --format "table {{.Names}}\t{{.Ports}}"'
-abbr --add dpsf 'docker ps -a --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"'
-abbr --add dpsj 'docker ps -a --format "{{json .}}"'
 abbr --add dim docker images
 abbr --add dexec docker exec -it
 abbr --add dstopall "docker stop (docker ps -q)"
@@ -188,6 +178,162 @@ end
 
 function docker-compose --wraps 'docker compose'
     docker compose $argv
+end
+
+function __dps_expand_abbr
+    string replace -r '^dps' 'dps ' -- $argv[1]
+end
+abbr --add dps_combo --regex '^dps[arejfinmspctuwvz]+$' --function __dps_expand_abbr
+
+function dps --wraps 'docker ps' -d "动态组合 docker ps 输出列与过滤范围"
+    set -l show_all true
+    set -l filter_exited false
+    set -l json_mode false
+    set -l need_size false
+    set -l has_format false
+    set -l has_quiet false
+    set -l has_all false
+    set -l has_size false
+    set -l expect_val false
+    set -l docker_args
+    set -l cols
+
+    for arg in $argv
+        if test "$expect_val" = "true"
+            set -a docker_args "$arg"
+            set expect_val false
+            continue
+        end
+
+        switch "$arg"
+            case -h --help help
+                echo "用法: dps [组合参数] [docker ps 原生参数...]"
+                echo ""
+                echo "范围与模式:"
+                echo "  a  全部容器 (默认)"
+                echo "  r  仅运行中容器 (不带 -a)"
+                echo "  e  仅已退出容器 (--filter status=exited)"
+                echo "  f  精简总览 (展开为 inmsp: ID/名称/镜像/状态/端口)"
+                echo "  j  JSON 行输出 (--format \"{{json .}}\")"
+                echo ""
+                echo "字段字母 (按输入顺序排列; 1个字段无表头, 多个字段自动加 table 表头):"
+                echo "  i  {{.ID}}          n  {{.Names}}       m  {{.Image}}"
+                echo "  s  {{.Status}}      p  {{.Ports}}       c  {{.Command}}"
+                echo "  t  {{.CreatedAt}}   u  {{.RunningFor}}  w  {{.Networks}}"
+                echo "  v  {{.Mounts}}      z  {{.Size}} (自动附加 --size)"
+                echo ""
+                echo "示例: dps n | dps ni | dps spni | dps r ni | dps rf | dps -n 5"
+                return 0
+            case -f --filter --format -n --last
+                if test "$arg" = "--format"
+                    set has_format true
+                end
+                set -a docker_args "$arg"
+                set expect_val true
+            case '-*'
+                if string match -q -- '--format=*' "$arg"
+                    set has_format true
+                end
+                if test "$arg" = "-q" -o "$arg" = "--quiet"; or string match -qr '^-[alqs]*q[alqs]*$' -- "$arg"
+                    set has_quiet true
+                end
+                if test "$arg" = "-a" -o "$arg" = "--all"; or string match -qr '^-[alqs]*a[alqs]*$' -- "$arg"
+                    set has_all true
+                end
+                if test "$arg" = "-s" -o "$arg" = "--size"; or string match -qr '^-[alqs]*s[alqs]*$' -- "$arg"
+                    set has_size true
+                end
+                set -a docker_args "$arg"
+            case '*'
+                for ch in (string split '' -- "$arg")
+                    switch "$ch"
+                        case a
+                            set show_all true
+                        case r
+                            set show_all false
+                        case e
+                            set show_all true
+                            set filter_exited true
+                        case j
+                            set json_mode true
+                        case f
+                            for fc in i n m s p
+                                if not contains -- "$fc" $cols
+                                    set -a cols "$fc"
+                                end
+                            end
+                        case i n m s p c t u w v z
+                            if test "$ch" = "z"
+                                set need_size true
+                            end
+                            if not contains -- "$ch" $cols
+                                set -a cols "$ch"
+                            end
+                        case '*'
+                            echo "未知参数字符 '$ch' (来自 '$arg')，运行 'dps --help' 查看说明" >&2
+                            return 1
+                    end
+                end
+        end
+    end
+
+    if test "$expect_val" = "true"
+        echo "错误: 参数缺少对应值" >&2
+        return 1
+    end
+
+    set -l final_args
+    if test "$show_all" = "true" -a "$has_all" = "false"
+        set -a final_args -a
+    end
+    if test "$filter_exited" = "true"
+        set -a final_args --filter "status=exited"
+    end
+    if test "$need_size" = "true" -a "$has_size" = "false"
+        set -a final_args --size
+    end
+    set -a final_args $docker_args
+
+    if test "$has_format" = "false" -a "$has_quiet" = "false"
+        if test "$json_mode" = "true"
+            set -a final_args --format "{{json .}}"
+        else if test (count $cols) -gt 0
+            set -l tpl_parts
+            for c in $cols
+                switch "$c"
+                    case i
+                        set -a tpl_parts '{{.ID}}'
+                    case n
+                        set -a tpl_parts '{{.Names}}'
+                    case m
+                        set -a tpl_parts '{{.Image}}'
+                    case s
+                        set -a tpl_parts '{{.Status}}'
+                    case p
+                        set -a tpl_parts '{{.Ports}}'
+                    case c
+                        set -a tpl_parts '{{.Command}}'
+                    case t
+                        set -a tpl_parts '{{.CreatedAt}}'
+                    case u
+                        set -a tpl_parts '{{.RunningFor}}'
+                    case w
+                        set -a tpl_parts '{{.Networks}}'
+                    case v
+                        set -a tpl_parts '{{.Mounts}}'
+                    case z
+                        set -a tpl_parts '{{.Size}}'
+                end
+            end
+            set -l tpl (string join '\t' -- $tpl_parts)
+            if test (count $cols) -ge 2
+                set tpl "table $tpl"
+            end
+            set -a final_args --format "$tpl"
+        end
+    end
+
+    docker ps $final_args
 end
 
 function git_log_pretty

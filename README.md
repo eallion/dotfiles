@@ -60,7 +60,7 @@ git clone https://github.com/eallion/dotfiles.git && cd dotfiles
 
 - Fish
 ```fish
-mkdir -p ~/.config/fish/functions && curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/.config/fish/functions/aliases.fish -o ~/.config/fish/functions/aliases.fish && source ~/.config/fish/functions/aliases.fish
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/.config/fish/functions/aliases.fish -o ~/.config/fish/functions/aliases.fish && source ~/.config/fish/functions/aliases.fish
 ```
 
 - Bash
@@ -72,12 +72,40 @@ curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/.aliases -o ~
 
 - Fish
 ```fish
-mkdir -p ~/.config/fish/functions && curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.config/fish/functions/aliases.fish -o ~/.config/fish/functions/aliases.fish && source ~/.config/fish/functions/aliases.fish
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.config/fish/functions/aliases.fish -o ~/.config/fish/functions/aliases.fish && source ~/.config/fish/functions/aliases.fish
 ```
 
 - Bash
 ```bash
 curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.aliases -o ~/.aliases && source ~/.aliases
+```
+
+#### 仅更新 Shell 主配置（`.bashrc` / `config.fish`）
+
+如果只需要单独更新 Shell 主配置（会直接覆盖本地对应文件，如有自定义修改请先备份；请在对应的 Shell 中执行以便 `source` 生效）：
+
+**1. GitHub 源（海外推荐 / 默认）：**
+
+- Fish
+```fish
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/.config/fish/config.fish -o ~/.config/fish/config.fish && source ~/.config/fish/config.fish
+```
+
+- Bash
+```bash
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/.bashrc -o ~/.bashrc && source ~/.bashrc
+```
+
+**2. CNB 镜像源（国内推荐）：**
+
+- Fish
+```fish
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.config/fish/config.fish -o ~/.config/fish/config.fish && source ~/.config/fish/config.fish
+```
+
+- Bash
+```bash
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.bashrc -o ~/.bashrc && source ~/.bashrc
 ```
 
 #### 安装模式
