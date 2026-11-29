@@ -253,29 +253,24 @@ select_github_proxy() {
     echo "部分工具 (Fisher、字体、Oh My Bash、ufw-docker 等) 托管于 GitHub。"
     echo "▶ 正在检测当前环境直连 GitHub 连通性..."
 
-    local can_connect_gh=false
     if curl -fsSL --connect-timeout 1 -m 2 "https://raw.githubusercontent.com" >/dev/null 2>&1; then
-        can_connect_gh=true
-    fi
-
-    local default_proxy_choice="1"
-    if [[ "$can_connect_gh" == true ]]; then
         echo "ℹ 当前网络直连 GitHub 正常。"
-        default_proxy_choice="6"
     else
         echo "⚠ 当前网络直连 GitHub 受限或超时，建议使用加速节点。"
-        default_proxy_choice="1"
     fi
 
+    local default_proxy_choice="7"
+
     echo "▶ 请选择 GitHub 资源加速节点："
-    echo "   1) https://axisnow.gh-proxy.org/ (推荐加速)"
-    echo "   2) https://ghproxy.net/"
-    echo "   3) https://github.akams.cn/"
-    echo "   4) https://mirror.ghproxy.com/"
-    echo "   5) https://gh-proxy.com/"
-    echo "   6) 不使用加速 (直连 GitHub)"
-    echo "   7) 自定义加速链接"
-    printf "请输入序号 (1-7，默认 %s): " "$default_proxy_choice"
+    echo "   1) https://gh.eallion.com/"
+    echo "   2) https://axisnow.gh-proxy.org/ (推荐加速)"
+    echo "   3) https://ghproxy.net/"
+    echo "   4) https://github.akams.cn/"
+    echo "   5) https://mirror.ghproxy.com/"
+    echo "   6) https://gh-proxy.com/"
+    echo "   7) 不使用加速 (直连 GitHub，默认)"
+    echo "   8) 自定义加速链接"
+    printf "请输入序号 (1-8，默认 %s 直连): " "$default_proxy_choice"
 
     local proxy_choice="$default_proxy_choice"
     if read proxy_choice < /dev/tty 2>/dev/null; then :; else proxy_choice="$default_proxy_choice"; echo ""; fi
@@ -283,42 +278,45 @@ select_github_proxy() {
 
     case "$proxy_choice" in
         1)
-            GH_PROXY="https://axisnow.gh-proxy.org/"
+            GH_PROXY="https://gh.eallion.com/"
             ;;
         2)
-            GH_PROXY="https://ghproxy.net/"
+            GH_PROXY="https://axisnow.gh-proxy.org/"
             ;;
         3)
-            GH_PROXY="https://github.akams.cn/"
+            GH_PROXY="https://ghproxy.net/"
             ;;
         4)
-            GH_PROXY="https://mirror.ghproxy.com/"
+            GH_PROXY="https://github.akams.cn/"
             ;;
         5)
-            GH_PROXY="https://gh-proxy.com/"
+            GH_PROXY="https://mirror.ghproxy.com/"
             ;;
         6)
+            GH_PROXY="https://gh-proxy.com/"
+            ;;
+        7|n|N)
             GH_PROXY=""
             ;;
-        7)
-            printf "请输入自定义加速前缀 (例如 https://axisnow.gh-proxy.org/ 或 https://ghproxy.net/): "
+        8)
+            printf "请输入自定义加速前缀 (例如 https://gh.eallion.com/ 或 https://axisnow.gh-proxy.org/): "
             local custom_proxy=""
-            read custom_proxy < /dev/tty
+            if read custom_proxy < /dev/tty 2>/dev/null; then :; else custom_proxy=""; echo ""; fi
+            custom_proxy=$(echo "$custom_proxy" | tr -d '[:space:]')
             custom_proxy="${custom_proxy%/}"
             if [[ -n "$custom_proxy" ]]; then
+                if [[ ! "$custom_proxy" =~ ^https?:// ]]; then
+                    custom_proxy="https://$custom_proxy"
+                fi
                 GH_PROXY="${custom_proxy}/"
             else
-                echo "⚠ 输入为空，不使用加速。"
+                echo "⚠ 输入为空，不使用加速 (直连 GitHub)。"
                 GH_PROXY=""
             fi
             ;;
         *)
-            echo "⚠ 无效输入，默认使用推荐配置。"
-            if [[ "$default_proxy_choice" == "1" ]]; then
-                GH_PROXY="https://axisnow.gh-proxy.org/"
-            else
-                GH_PROXY=""
-            fi
+            echo "⚠ 无效输入，默认不使用加速 (直连 GitHub)。"
+            GH_PROXY=""
             ;;
     esac
 
@@ -922,7 +920,7 @@ while [[ -n "$curr_p" && "$curr_p" -gt 1 ]]; do
         p_comm=$(ps -p "$curr_p" -o comm= 2>/dev/null)
     fi
     p_comm=$(basename "${p_comm%% *}")
-    if [[ "$p_comm" == "fish" || "$p_comm" == "zsh" || "$p_comm" == "bash" ]]; then
+    if [[ "$p_comm" == "fish" || "$p_comm" == "bash" ]]; then
         DETECTED_SHELL="$p_comm"
         break
     fi
@@ -935,18 +933,18 @@ done
 
 if [[ -z "$DETECTED_SHELL" && -n "$SHELL" ]]; then
     base_shell=$(basename "$SHELL")
-    if [[ "$base_shell" == "fish" || "$base_shell" == "zsh" || "$base_shell" == "bash" ]]; then
+    if [[ "$base_shell" == "fish" || "$base_shell" == "bash" ]]; then
         DETECTED_SHELL="$base_shell"
     fi
 fi
 
 CALLER_SHELL="${DETECTED_SHELL:-}"
 
-# 2. 优先检查显式传递的 Shell 参数 (bash, zsh, fish)
+# 2. 优先检查显式传递的 Shell 参数 (bash, fish)
 INSTALL_SHELL=""
 for arg in "$@"; do
     case "$arg" in
-        bash|zsh|fish)
+        bash|fish)
             INSTALL_SHELL="$arg"
             break
             ;;
@@ -960,8 +958,6 @@ if [[ -z "$INSTALL_SHELL" ]]; then
         default_choice="1"
     elif [[ "$DETECTED_SHELL" == "bash" ]]; then
         default_choice="2"
-    elif [[ "$DETECTED_SHELL" == "zsh" ]]; then
-        default_choice="3"
     fi
 
     echo "------------------------------"
@@ -970,20 +966,13 @@ if [[ -z "$INSTALL_SHELL" ]]; then
         1)
             echo "   1) fish (默认，现代化友好交互式 Shell)"
             echo "   2) bash (通用标准 Shell)"
-            echo "   3) zsh  (Z Shell)"
             ;;
         2)
             echo "   1) fish (现代化友好交互式 Shell)"
             echo "   2) bash (默认，通用标准 Shell)"
-            echo "   3) zsh  (Z Shell)"
-            ;;
-        3)
-            echo "   1) fish (现代化友好交互式 Shell)"
-            echo "   2) bash (通用标准 Shell)"
-            echo "   3) zsh  (默认，Z Shell)"
             ;;
     esac
-    printf "请输入序号 (1-3，默认 %s): " "$default_choice"
+    printf "请输入序号 (1-2，默认 %s): " "$default_choice"
 
     shell_choice="$default_choice"
     if read shell_choice < /dev/tty 2>/dev/null; then :; else shell_choice="$default_choice"; echo ""; fi
@@ -996,14 +985,10 @@ if [[ -z "$INSTALL_SHELL" ]]; then
         2|bash)
             INSTALL_SHELL="bash"
             ;;
-        3|zsh)
-            INSTALL_SHELL="zsh"
-            ;;
         *)
             echo "⚠ 无效输入，使用默认选项。"
             case "$default_choice" in
                 2) INSTALL_SHELL="bash" ;;
-                3) INSTALL_SHELL="zsh" ;;
                 *) INSTALL_SHELL="fish" ;;
             esac
             ;;
@@ -1124,8 +1109,6 @@ if [[ "$BACKUP_FILES" =~ ^[Yy]$ ]]; then
 
     if [[ "$INSTALL_SHELL" == "bash" ]]; then
         backup_files+=(".bashrc" ".aliases")
-    elif [[ "$INSTALL_SHELL" == "zsh" ]]; then
-        backup_files+=(".zshrc" ".aliases")
     elif [[ "$INSTALL_SHELL" == "fish" ]]; then
         backup_files+=(".config/fish/config.fish" ".config/fish/functions/aliases.fish" ".config/fish/fish_plugins")
     fi
@@ -1178,30 +1161,6 @@ if [[ "$INSTALL_SHELL" == "fish" ]]; then
         fi
     else
         echo "✔ fish 已安装: $(fish --version 2>/dev/null | head -n1)"
-    fi
-elif [[ "$INSTALL_SHELL" == "zsh" ]]; then
-    echo "▶ 检查 ZSH 安装状态..."
-    if ! command -v zsh &> /dev/null; then
-        echo "ℹ 未检测到 zsh。"
-        printf "是否自动通过 apt 安装 zsh? (Y/n) "
-        if read AUTO_INSTALL_ZSH < /dev/tty 2>/dev/null; then :; else AUTO_INSTALL_ZSH="Y"; echo ""; fi
-        [[ -z "$AUTO_INSTALL_ZSH" ]] && AUTO_INSTALL_ZSH="Y"
-
-        if [[ "$AUTO_INSTALL_ZSH" =~ ^[Yy]$ ]]; then
-            echo "▶ 正在更新包管理器并安装 zsh..."
-            $SUDO apt-get update -y && $SUDO apt-get install -y zsh
-            if command -v zsh &> /dev/null; then
-                echo "✔ zsh 安装成功: $(zsh --version 2>/dev/null | head -n1)"
-            else
-                echo "❌ zsh 安装失败，请手动安装后重试。"
-                exit 1
-            fi
-        else
-            echo "❌ 未安装 zsh，已终止安装配置。"
-            exit 1
-        fi
-    else
-        echo "✔ zsh 已安装: $(zsh --version 2>/dev/null | head -n1)"
     fi
 else
     echo "▶ 目标 shell 为 bash，跳过 shell 安装检查。"
@@ -1296,15 +1255,34 @@ if [[ "$INSTALL_STARSHIP" =~ ^[Yy]$ ]]; then
 
     if curl -fsSL --connect-timeout 3 -m 10 "$starship_sh_url" -o "$TEMP_STARSHIP_SH" 2>/dev/null || \
        curl -fsSL --connect-timeout 3 -m 10 "$starship_gh_url" -o "$TEMP_STARSHIP_SH" 2>/dev/null; then
+        TEMP_STARSHIP_PROXY_SH=""
         if [[ -n "$GH_PROXY" ]]; then
-            sed -i "s|https://github.com/|${GH_PROXY}https://github.com/|g" "$TEMP_STARSHIP_SH"
-        fi
-        if $SUDO sh "$TEMP_STARSHIP_SH" --yes -b /usr/local/bin; then
-            echo "✔ Starship 安装成功！"
+            TEMP_STARSHIP_PROXY_SH=$(mktemp)
+            TEMP_FILES+=("$TEMP_STARSHIP_PROXY_SH")
+            sed "s|https://github.com/|${GH_PROXY}https://github.com/|g" "$TEMP_STARSHIP_SH" > "$TEMP_STARSHIP_PROXY_SH"
+            if $SUDO sh "$TEMP_STARSHIP_PROXY_SH" --yes -b /usr/local/bin; then
+                echo "✔ Starship 安装成功！"
+            else
+                echo "⚠ 通过加速节点 (${GH_PROXY}) 安装 Starship 失败。"
+                if curl -fsSL --connect-timeout 3 -m 5 "https://github.com" >/dev/null 2>&1; then
+                    echo "▶ 尝试直连 GitHub 重新安装 Starship..."
+                    if $SUDO sh "$TEMP_STARSHIP_SH" --yes -b /usr/local/bin; then
+                        echo "✔ Starship 安装成功！"
+                    else
+                        echo "⚠ Starship 安装脚本执行异常，将继续尝试后续配置。"
+                    fi
+                else
+                    echo "⚠ 当前直连 GitHub 不可用，请检查所选加速节点 (${GH_PROXY}) 是否正常，脚本将继续后续配置。"
+                fi
+            fi
         else
-            echo "⚠ Starship 安装脚本执行异常，将继续尝试后续配置。"
+            if $SUDO sh "$TEMP_STARSHIP_SH" --yes -b /usr/local/bin; then
+                echo "✔ Starship 安装成功！"
+            else
+                echo "⚠ Starship 安装脚本执行异常，将继续尝试后续配置。"
+            fi
         fi
-        rm -f "$TEMP_STARSHIP_SH"
+        rm -f "$TEMP_STARSHIP_SH" "$TEMP_STARSHIP_PROXY_SH"
     else
         echo "⚠ 无法下载 Starship 安装脚本，将继续尝试后续配置。"
     fi
@@ -1528,47 +1506,6 @@ if [[ "$INSTALL_SHELL" == "fish" ]]; then
     install_fisher_plugins
     echo "------------------------------"
 
-elif [[ "$INSTALL_SHELL" == "zsh" ]]; then
-    echo "=== 开始安装 ZSH 配置 ==="
-
-    # --- [可选] 安装 Zsh 现代 CLI 工具 ---
-    echo "▶ 选择要安装的现代 CLI 工具："
-    install_cli_tools "现代 CLI 工具安装 (Zsh)" "ALL" "trash-cli" "ripgrep" "fd-find" "eza" "bat" "fzf" "zoxide" "gh" "btop" "SKIP"
-    echo "------------------------------"
-
-    # --- 安装 ZSH 配置文件 ---
-    selected_zsh_cfg=$(select_tools "Zsh 配置文件安装" "ALL" "~/.zshrc" "~/.aliases" "~/.login_info.sh" "SKIP")
-
-    if [[ "$selected_zsh_cfg" == *"SKIP"* ]] || [[ -z "$selected_zsh_cfg" ]]; then
-        echo "⏭ 跳过 ZSH 配置文件安装。"
-    else
-        echo "▶ 正在配置选中的 ZSH 文件..."
-        if [[ "$selected_zsh_cfg" == *"ALL"* || "$selected_zsh_cfg" == *".zshrc"* ]]; then
-            get_config_file ".zshrc" "$HOME/.zshrc"
-            get_config_file ".config/starship-plain.toml" "$HOME/.config/starship-plain.toml" 2>/dev/null || true
-            echo "✔ 已安装 ~/.zshrc"
-        fi
-
-        if [[ "$selected_zsh_cfg" == *"ALL"* || "$selected_zsh_cfg" == *".aliases"* ]]; then
-            get_config_file ".aliases" "$HOME/.aliases"
-            if command -v nvim &> /dev/null; then
-                if ! grep -q "alias vim='nvim'" "$HOME/.aliases" 2>/dev/null; then
-                    echo "alias vim='nvim'" >> "$HOME/.aliases"
-                fi
-                echo "✔ 已添加 alias vim=nvim 到 .aliases"
-            fi
-            echo "✔ 已安装 ~/.aliases"
-        fi
-
-        if [[ "$selected_zsh_cfg" == *"ALL"* || "$selected_zsh_cfg" == *".login_info.sh"* ]]; then
-            get_config_file ".login_info.sh" "$HOME/.login_info.sh"
-            echo "✔ 已安装 ~/.login_info.sh"
-        fi
-
-        echo "✔ ZSH 选中的配置文件已全部配置完成。"
-    fi
-    echo "------------------------------"
-
 else
     echo "=== 开始安装 BASH 配置 ==="
 
@@ -1578,13 +1515,47 @@ else
 
     if [[ "$INSTALL_OMB" =~ ^[Yy]$ ]]; then
         echo "▶ 正在安装 Oh My Bash..."
-        if [ ! -d "$HOME/.oh-my-bash" ]; then
+        if [ ! -f "$HOME/.oh-my-bash/oh-my-bash.sh" ]; then
             raw_omb_url="https://raw.githubusercontent.com/ohmybash/oh-my-bash/master/tools/install.sh"
+            raw_omb_repo="https://github.com/ohmybash/oh-my-bash.git"
             omb_url=$(apply_gh_proxy "$raw_omb_url")
-            omb_repo=$(apply_gh_proxy "https://github.com/ohmybash/oh-my-bash.git")
+            omb_repo=$(apply_gh_proxy "$raw_omb_repo")
 
-            OSH_REPO="$omb_repo" bash -c "$(curl -fsSL "$omb_url" 2>/dev/null || curl -fsSL "$raw_omb_url")" "" --unattended 2>/dev/null || true
-            if [ -d "$HOME/.oh-my-bash" ]; then
+            TEMP_OMB_SH=$(mktemp)
+            TEMP_FILES+=("$TEMP_OMB_SH")
+            omb_script_ok=false
+            if curl -fsSL --connect-timeout 5 -m 15 "$omb_url" -o "$TEMP_OMB_SH" 2>/dev/null && [[ -s "$TEMP_OMB_SH" ]]; then
+                omb_script_ok=true
+            elif [[ "$omb_url" != "$raw_omb_url" ]] && curl -fsSL --connect-timeout 5 -m 15 "$raw_omb_url" -o "$TEMP_OMB_SH" 2>/dev/null && [[ -s "$TEMP_OMB_SH" ]]; then
+                echo "⚠ 从加速节点下载 Oh My Bash 安装脚本失败，已回退直连下载。"
+                omb_script_ok=true
+            fi
+
+            if [[ "$omb_script_ok" == true ]]; then
+                if [[ -d "$HOME/.oh-my-bash" ]]; then
+                    mv "$HOME/.oh-my-bash" "$HOME/.oh-my-bash.bak.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
+                fi
+
+                omb_exec=(bash "$TEMP_OMB_SH" --unattended)
+                if command -v timeout &>/dev/null; then
+                    omb_exec=(timeout 60 bash "$TEMP_OMB_SH" --unattended)
+                fi
+
+                if ! OSH="$HOME/.oh-my-bash" OSH_REPOSITORY="$omb_repo" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=15 "${omb_exec[@]}"; then
+                    if [[ "$omb_repo" != "$raw_omb_repo" ]]; then
+                        echo "⚠ 通过加速节点 (${GH_PROXY}) 克隆 Oh My Bash 失败。"
+                        if curl -fsSL --connect-timeout 3 -m 5 "https://github.com" >/dev/null 2>&1; then
+                            echo "▶ 尝试直连 GitHub 安装 Oh My Bash..."
+                            OSH="$HOME/.oh-my-bash" OSH_REPOSITORY="$raw_omb_repo" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=15 "${omb_exec[@]}" || true
+                        fi
+                    fi
+                fi
+            else
+                echo "⚠ 无法下载 Oh My Bash 安装脚本。"
+            fi
+            rm -f "$TEMP_OMB_SH"
+
+            if [ -f "$HOME/.oh-my-bash/oh-my-bash.sh" ]; then
                 echo "✔ Oh My Bash 安装成功！"
             else
                 echo "⚠ Oh My Bash 自动安装未能完成，脚本将继续。"
@@ -1593,10 +1564,11 @@ else
             echo "✔ Oh My Bash 已经安装，跳过安装。"
         fi
 
-        # 创建 Oh My Bash starship 插件
-        echo "▶ 正在配置 Oh My Bash starship 插件..."
-        mkdir -p ~/.oh-my-bash/custom/plugins/starship
-        cat > ~/.oh-my-bash/custom/plugins/starship/starship.plugin.sh << 'EOF'
+        # 创建 Oh My Bash starship 插件（仅在 Oh My Bash 安装成功时配置）
+        if [ -f "$HOME/.oh-my-bash/oh-my-bash.sh" ]; then
+            echo "▶ 正在配置 Oh My Bash starship 插件..."
+            mkdir -p ~/.oh-my-bash/custom/plugins/starship
+            cat > ~/.oh-my-bash/custom/plugins/starship/starship.plugin.sh << 'EOF'
 #!/bin/bash
 
 # Starship prompt for Oh My Bash
@@ -1635,7 +1607,8 @@ if command -v starship &> /dev/null; then
     eval "$(starship init bash)"
 fi
 EOF
-        echo "✔ Oh My Bash starship 插件配置完成！"
+            echo "✔ Oh My Bash starship 插件配置完成！"
+        fi
     else
         echo "⏭ 跳过 Oh My Bash 安装。"
     fi
@@ -1704,15 +1677,6 @@ if [[ "$INSTALL_MISE" =~ ^[Yy]$ ]]; then
             echo '# Mise' >> "$HOME/.bashrc"
             echo 'eval "$(mise activate bash)"' >> "$HOME/.bashrc"
             echo "✔ 已配置 Bash Mise"
-        fi
-    fi
-
-    if [[ "$INSTALL_SHELL" == "zsh" ]] || [[ -f "$HOME/.zshrc" ]]; then
-        if [[ -f "$HOME/.zshrc" ]] && ! grep -q 'mise activate' "$HOME/.zshrc" 2>/dev/null; then
-            echo '' >> "$HOME/.zshrc"
-            echo '# Mise' >> "$HOME/.zshrc"
-            echo 'eval "$(mise activate zsh)"' >> "$HOME/.zshrc"
-            echo "✔ 已配置 Zsh Mise"
         fi
     fi
 
@@ -2785,7 +2749,7 @@ if [[ -z "$CALLER_SHELL" ]]; then
             p_comm=$(ps -p "$curr_p" -o comm= 2>/dev/null)
         fi
         p_comm=$(basename "${p_comm%% *}")
-        if [[ "$p_comm" == "fish" || "$p_comm" == "zsh" || "$p_comm" == "bash" ]]; then
+        if [[ "$p_comm" == "fish" || "$p_comm" == "bash" ]]; then
             CALLER_SHELL="$p_comm"
             break
         fi
@@ -2823,21 +2787,6 @@ if [[ "$INSTALL_SHELL" == "fish" ]]; then
         echo ""
         echo "提示：如果你想让 Fish 成为默认登录 Shell，请运行（免密）："
         echo "  sudo chsh -s \$(which fish) \$USER"
-    fi
-
-elif [[ "$INSTALL_SHELL" == "zsh" ]]; then
-    if [[ "$CALLER_SHELL" == "zsh" ]]; then
-        echo "  source ~/.zshrc"
-        echo ""
-        echo "（或者运行 exec zsh 完全重载会话）"
-    else
-        echo "  exec zsh"
-    fi
-
-    if [[ "$DEFAULT_LOGIN_SHELL" != "zsh" ]]; then
-        echo ""
-        echo "提示：如果你想让 Zsh 成为默认登录 Shell，请运行（免密）："
-        echo "  sudo chsh -s \$(which zsh) \$USER"
     fi
 
 else

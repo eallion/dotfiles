@@ -2,7 +2,7 @@
 #
 # 本地安装脚本入口点
 # 注意：本脚本专为 Debian / Ubuntu (Deb 系) 系统设计，仅支持 Deb 系 Linux 发行版
-# 用法: ./install.sh [bash|zsh|fish]
+# 用法: ./install.sh [bash|fish]
 #       ./install.sh --rollback
 #       ./install.sh --clean-backup
 #
@@ -23,13 +23,13 @@ SHELL_TYPE=""
 
 for arg in "$@"; do
     case "$arg" in
-        bash|zsh|fish)
+        bash|fish)
             SHELL_TYPE="$arg"
             ;;
         *)
             echo "❌ 错误: 未知参数 '$arg'"
-            echo "支持的 Shell: bash, zsh, fish"
-            echo "用法: $0 [bash|zsh|fish]"
+            echo "支持的 Shell: bash, fish"
+            echo "用法: $0 [bash|fish]"
             exit 1
             ;;
     esac

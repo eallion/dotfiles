@@ -22,11 +22,6 @@ curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | ba
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- bash
 ```
 
-- Zsh
-```bash
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- zsh
-```
-
 **2. CNB 镜像源（国内推荐）：**
 
 - Fish (开发 / 桌面推荐)
@@ -37,11 +32,6 @@ curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -
 - Bash (服务器 / 通用推荐)
 ```bash
 curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- bash
-```
-
-- Zsh
-```bash
-curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- zsh
 ```
 
 #### 方法二：通过参数指定（推荐）
@@ -60,11 +50,6 @@ git clone https://github.com/eallion/dotfiles.git && cd dotfiles
 - 安装 Bash 配置
 ```bash
 ./install.sh bash
-```
-
-- 安装 Zsh 配置
-```bash
-./install.sh zsh
 ```
 
 #### 安装模式
@@ -210,8 +195,6 @@ sudo apt-get install -y mise
 # 添加到 shell 配置
 # Bash:
 echo 'eval "$(mise activate bash)"' >> ~/.bashrc
-# Zsh:
-echo 'eval "$(mise activate zsh)"' >> ~/.zshrc
 # Fish:
 echo 'mise activate fish | source' >> ~/.config/fish/config.fish
 

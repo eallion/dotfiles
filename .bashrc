@@ -1,4 +1,4 @@
-# 此文件仅用于 Bash + Oh My Bash，在其他 Shell（如 Zsh）下直接跳过
+# 此文件仅用于 Bash + Oh My Bash，在其他 Shell 下直接跳过
 [ -z "$BASH_VERSION" ] && return
 
 # Enable the subsequent settings only in interactive sessions

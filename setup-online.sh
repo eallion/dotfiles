@@ -2,7 +2,7 @@
 #
 # 在线安装脚本入口点
 # 用法: curl -sSL https://s.e5n.cc/dotfiles | bash
-#       curl -sSL https://s.e5n.cc/dotfiles | bash -s -- zsh
+#       curl -sSL https://s.e5n.cc/dotfiles | bash -s -- bash
 #       curl -sSL https://s.e5n.cc/dotfiles | bash -s -- fish
 #
 # 此脚本从网络下载 setup.sh 并执行，安装模式自动为在线模式
@@ -13,7 +13,7 @@ PROFILE=""
 
 for arg in "$@"; do
     case "$arg" in
-        bash|zsh|fish)
+        bash|fish)
             SHELL_TYPE="$arg"
             ;;
         --minimal|minimal|--full|full|--server|server|--desktop|desktop)
@@ -21,9 +21,9 @@ for arg in "$@"; do
             ;;
         *)
             echo "❌ 错误: 未知参数 '$arg'"
-            echo "支持的 Shell: bash, zsh, fish"
+            echo "支持的 Shell: bash, fish"
             echo "支持的模式: --minimal, --full, --server, --desktop"
-            echo "用法: $0 [bash|zsh|fish] [--minimal|--full|--server|--desktop]"
+            echo "用法: $0 [bash|fish] [--minimal|--full|--server|--desktop]"
             exit 1
             ;;
     esac
