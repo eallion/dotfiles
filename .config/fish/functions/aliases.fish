@@ -138,6 +138,15 @@ abbr --add dcup docker compose up -d
 abbr --add dcupf docker compose up -d --force-recreate
 abbr --add dps docker ps -a
 abbr --add dpsa docker ps -a
+abbr --add dpsr docker ps
+abbr --add dpse 'docker ps -a --filter "status=exited"'
+abbr --add dpsi docker ps -aq
+abbr --add dpsn 'docker ps -a --format "{{.Names}}"'
+abbr --add dpsin 'docker ps -a --format "table {{.ID}}\t{{.Names}}"'
+abbr --add dpss 'docker ps -a --format "table {{.Names}}\t{{.Status}}"'
+abbr --add dpsp 'docker ps -a --format "table {{.Names}}\t{{.Ports}}"'
+abbr --add dpsf 'docker ps -a --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"'
+abbr --add dpsj 'docker ps -a --format "{{json .}}"'
 abbr --add dim docker images
 abbr --add dexec docker exec -it
 abbr --add dstopall "docker stop (docker ps -q)"

@@ -1,9 +1,19 @@
 # Custom Utility Functions
 mcd() {
-  mkdir -p "$1" && cd "$1"
+  if [ $# -lt 1 ]; then
+    echo "用法: mcd 目录名" >&2
+    return 1
+  fi
+
+  mkdir -p -- "$1" && cd -- "$1"
 }
 
 gz() {
+  if [ $# -lt 1 ]; then
+    echo "用法: gz 文件或目录" >&2
+    return 1
+  fi
+
   tar -czvf "$1.tar.gz" "$1"
 }
 
@@ -17,7 +27,7 @@ warn_rm() {
     else
         echo "🚨 警告：rm 功能已禁用！" >&2
         echo " " >&2
-        echo "请使用安全的 'trash file' 命令将文件放入回收站。" >&2
+        echo "请安装 'trash-cli' 以使用回收站代替 rm。" >&2
         echo " " >&2
         echo "• sudo apt install trash-cli" >&2
         echo " " >&2
@@ -198,6 +208,15 @@ alias dcupf='docker compose up -d --force-recreate'
 # Container Operations
 alias dps='docker ps -a'
 alias dpsa='docker ps -a'
+alias dpsr='docker ps'
+alias dpse='docker ps -a --filter "status=exited"'
+alias dpsi='docker ps -aq'
+alias dpsn='docker ps -a --format "{{.Names}}"'
+alias dpsin='docker ps -a --format "table {{.ID}}\t{{.Names}}"'
+alias dpss='docker ps -a --format "table {{.Names}}\t{{.Status}}"'
+alias dpsp='docker ps -a --format "table {{.Names}}\t{{.Ports}}"'
+alias dpsf='docker ps -a --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"'
+alias dpsj='docker ps -a --format "{{json .}}"'
 alias dim='docker images'
 alias dexec='docker exec -it'
 alias dstopall='docker stop $(docker ps -q)'
@@ -309,7 +328,9 @@ alias gtv='git tag -v'
 
 git_log_pretty() {
     local cols="${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}"
-    printf '\033[37m%*s\033[0m\n' "$cols" '' | tr ' ' '─'
+    local line=""
+    printf -v line '%*s' "$cols" ''
+    printf '\033[37m%s\033[0m\n' "${line// /─}"
     git log --graph --oneline --decorate \
         --format=format:'%C(bold green)%h%C(reset) - %C(bold blue)%ad%C(reset) %C(white)%s%C(reset)%C(bold yellow)%d%C(reset)' \
         --date=human \
@@ -319,7 +340,7 @@ alias glog='git_log_pretty'
 
 # docker stats --no-stream 的增强版本，显示总内存使用和占主机总内存的百分比
 dsns() {
-    docker stats --no-stream --format "table {{.ID}}\t{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}" | awk -v host_total="$(awk '/MemTotal/ {print $2}' /proc/meminfo)" '
+    docker stats --no-stream --format "table {{.ID}}\t{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}" | awk -v host_total="$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null)" '
     NR==1 {print $0; next} 
     {
         print $0;
@@ -346,5 +367,13 @@ dsns() {
 alias dsns=dsns
 
 # Starship 主题快捷切换
-alias starship-plain='export STARSHIP_CONFIG="$HOME/.config/starship-plain.toml"'
-alias starship-rainbow='unset STARSHIP_CONFIG'
+unalias starship-plain starship-rainbow 2>/dev/null
+starship-plain() {
+    export STARSHIP_CONFIG="$HOME/.config/starship-plain.toml"
+    echo "✔ 已切换为 Starship 纯文本兼容主题"
+}
+
+starship-rainbow() {
+    unset STARSHIP_CONFIG
+    echo "✔ 已恢复为 Starship 默认预设主题"
+}
