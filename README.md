@@ -163,7 +163,7 @@ curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.bashrc -o ~/.bashrc
 **共同特性：**
 
 - **统一别名管理**：`~/.aliases` 跨 Shell 共享，一致的操作体验。
-- **现代化工具链**：集成 `eza` (Better ls), `bat` (Better cat), `btop`, `zoxide` (Smart cd)。
+- **现代化工具链**：集成 `btop`、`zoxide`、`ripgrep`、`trash-cli` 等常用工具。
 - **安全防护**：`mv`/`cp`/`rm` 增加安全提示，`rm` 自动关联 `trash-cli`。
 - sudo 免密码配置 (可选)。
 - 安装 [Starship](https://starship.rs/) 及 [Gruvbox Rainbow Preset](https://starship.rs/presets/gruvbox-rainbow)。
@@ -171,9 +171,8 @@ curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.bashrc -o ~/.bashrc
 
 **Bash 特性 (Server)：**
 
-- **Oh My Bash**：轻量级管理。
-- **Lazy Load**：`nvm`/`node`/`npm` 仅在首次使用时加载，确保秒开。
-- **工具对齐**：服务器环境同样配置了 `eza`, `bat`, `fzf` 等工具，保持与桌面一致的手感。
+- **Oh My Bash**：可选轻量增强。
+- **精简工具链**：服务器环境仅提供 `trash-cli`、`ripgrep`、`zoxide`、`btop`，保留原生 `ls`/`cat`/`grep` 行为。
 
 **Fish 特性 (Desktop/Dev)：**
 

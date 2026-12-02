@@ -1616,7 +1616,7 @@ EOF
 
     # --- [可选] 安装 Bash 现代 CLI 工具 ---
     echo "▶ 选择要安装的现代 CLI 工具："
-    install_cli_tools "现代 CLI 工具安装 (Bash)" "ALL" "trash-cli" "ripgrep" "fd-find" "eza" "bat" "fzf" "zoxide" "gh" "btop" "SKIP"
+    install_cli_tools "现代 CLI 工具安装 (Bash)" "ALL" "trash-cli" "ripgrep" "zoxide" "btop" "SKIP"
     echo "------------------------------"
 
     # --- 安装 Bash 配置文件 ---

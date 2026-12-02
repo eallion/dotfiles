@@ -36,7 +36,7 @@ warn_rm() {
     fi
 }
 
-# File/Dir Operations (Eza/Ls)
+# File/Dir Operations (Ls)
 # 强制移除可能的函数或已有 alias，然后重建 alias（确保最后定义生效）
 for a in ls l ll la lx lS lt; do
     if alias "$a" >/dev/null 2>&1; then
@@ -47,31 +47,13 @@ for a in ls l ll la lx lS lt; do
     fi
 done
 
-if command -v eza >/dev/null 2>&1; then
-    unalias ls l ll la lx lS lt 2>/dev/null
-    alias l='eza -lbF --git'
-    alias lS='eza -1'
-    alias la='eza -lbhHigUmuSa --time-style=long-iso --git --color-scale'
-    alias ll='eza -liangh --git'
-    alias ls='eza'
-    alias lt='eza --tree --level=2'
-    alias lx='eza -lbhHigUmuSa@ --time-style=long-iso --git --color-scale'
-else
-    alias l='ls -lbF'
-    alias lS='ls -1'
-    alias la='ls -lAh'
-    alias ll='ls -laF'
-    alias ls='ls --color=auto'
-    alias lt='find . -maxdepth 2 -type d'
-    alias lx='ls -lAh'
-fi
-
-# Cat Operations (Bat/Cat)
-if command -v bat >/dev/null 2>&1; then
-    alias cat='bat --paging=never -p'
-else
-    alias cat='cat'
-fi
+alias l='ls -lbF'
+alias lS='ls -1'
+alias la='ls -lAh'
+alias ll='ls -laF'
+alias ls='ls --color=auto'
+alias lt='find . -maxdepth 2 -type d'
+alias lx='ls -lAh'
 
 alias ...='../..'
 alias ....='../../..'
@@ -173,10 +155,6 @@ up() {
 
 if command -v trash >/dev/null 2>&1; then
     alias t='trash'
-fi
-
-if command -v rg >/dev/null 2>&1; then
-    alias grep='rg'
 fi
 
 if command -v nvim >/dev/null 2>&1; then

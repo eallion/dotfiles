@@ -211,9 +211,9 @@ fi
 export HISTSIZE=10000
 export HISTFILESIZE=10000
 
-# FZF (命令行模糊搜索)
-if command -v fzf &>/dev/null; then
-    eval "$(fzf --bash)"
+# 大小写不敏感补全（如小写 cd w<Tab> 可补全 WordSpace）
+if [[ "${OMB_CASE_SENSITIVE:-}" != "true" ]]; then
+    bind 'set completion-ignore-case on' 2>/dev/null
 fi
 
 # Zoxide (智能目录跳转)
