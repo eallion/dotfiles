@@ -6,137 +6,64 @@ My dotfiles, keep it simple.
 
 ### Setup
 
-#### 方法一：安装 `dot` 交互菜单或直接在线执行
+#### 方法一：安装 `dot` 全局命令或直接在线运行
 
-支持直接运行交互式菜单，也支持将脚本安装为全局命令 `/usr/local/bin/dot`：
+所有环境配置均整合在 `dot` 交互式管理菜单中（含首次完整初始化、APT 软件包、Bash/Fish 与 Aliases 更新、多款编程字体、Starship、Docker、SSH/UFW/Fail2ban、备份与回滚等）。
 
-**1. 安装 `dot` 命令并打开交互菜单（推荐）：**
+**1. 安装 `dot` 命令至 `/usr/local/bin/dot`（推荐）：**
 
 ```bash
-# GitHub 源安装 dot 命令
+# GitHub 源
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --install
 
-# CNB 国内镜像安装 dot 命令
+# CNB 国内镜像
 curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --install
 
-# 安装后直接输入 dot 打开交互菜单（或使用 --update / --remove）
+# 安装后直接运行 dot 启动交互菜单
 dot
 ```
 
-**2. 直接在线一键初始化（GitHub / CNB 源）：**
+**2. 直接在线运行（不安装全局命令）：**
 
-- 打开交互菜单（不带参数直接运行）：
 ```bash
+# GitHub 源
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash
+
+# CNB 国内镜像
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash
 ```
 
-- Fish 全流程初始化（开发 / 桌面推荐）：
-```bash
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- fish
-# 国内 CNB 镜像：
-curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- fish
-```
+**3. `dot` 命令自管理选项：**
 
-- Bash 全流程初始化（服务器 / 通用推荐）：
-```bash
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- bash
-# 国内 CNB 镜像：
-curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- bash
-```
+| 命令 | 说明 |
+|------|------|
+| `dot` | 打开交互式管理菜单 |
+| `dot --install` | 安装或修复 `/usr/local/bin/dot` |
+| `dot --update` | 升级 `dot` 至最新版本 |
+| `dot --remove` / `dot --uninstall` | 卸载 `/usr/local/bin/dot`（保留所有个人配置与备份） |
+| `dot --help` | 查看帮助信息 |
 
 #### 方法二：克隆仓库本地运行
 
 ```bash
 git clone https://github.com/eallion/dotfiles.git && cd dotfiles
+./install.sh
 ```
+
+如需同时安装全局命令：
 
 ```bash
-./install.sh              # 打开 dot 交互菜单
-./install.sh --install    # 安装全局命令 dot (/usr/local/bin/dot)
-./install.sh fish         # 直接执行 Fish 完整初始化流程
-./install.sh bash         # 直接执行 Bash 完整初始化流程
+./install.sh --install
 ```
 
-#### 按模块单独执行（支持 `curl` 传参 / `dot` / `./install.sh`）
+#### 交互流程与备份回滚
 
-所有模块均支持单独调用或自由组合。若已安装 `dot`，可直接运行 `dot <参数>`；未安装时可通过 `curl ... | bash -s -- <参数>` 传参执行：
+运行 `dot` 或 `./install.sh` 后，会依次引导：
+1. **用户与权限检查**：若以 `root` 运行，可选择创建新用户、切换到已有普通用户或继续以 `root` 运行（密码、`sudo` 组、`NOPASSWD` 免密与是否继续拉起 `dot` 均可自由选择）。
+2. **来源模式选择**：可选择保持远程在线拉取，或将仓库 `clone` 到本地目录后使用。
+3. **目标 Shell 选择**：先选择配置 `fish` 或 `bash`（选 `fish` 时自动检测并安装），随后进入分类管理菜单，支持一键首次全流程初始化或按需进入单项/聚合分支。
 
-- 常见 `curl` 在线传参列表（国内环境可将链接替换为 CNB 源 `https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh`）：
-```bash
-# 菜单与 dot 命令管理
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --help                    # 查看全部支持参数
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --install                 # 安装 /usr/local/bin/dot
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --update                  # 升级 /usr/local/bin/dot
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --remove                  # 卸载 /usr/local/bin/dot
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --user                    # 用户创建/切换与 sudo 免密配置
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --rollback                # 从最新备份恢复配置
-
-# 软件包、Shell 与终端美化
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --apt                     # 统一 APT 软件包安装分支
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --bash-aliases            # 仅更新 ~/.aliases
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fish-aliases            # 仅更新 ~/.config/fish/functions/aliases.fish
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --backup --bash-config     # 备份后更新 Bash 配置 (.bashrc / .aliases)
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --backup --fish-config     # 备份后更新 Fish 配置 (config.fish / aliases.fish)
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --bash                    # 仅跑 Bash 配置段 (OMB + CLI 工具 + Bash 配置)
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fish                    # 仅跑 Fish 配置段 (Fish + CLI 工具 + Fish 配置 + Fisher)
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --starship                # 仅安装/更新 Starship 并配置主题
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fonts                   # 安装编程字体 (JetBrains Maple Mono / JetBrains Mono / OpenMono 等，Nerd 可选)
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --git                     # 仅配置 .gitconfig
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --ghostty                 # 仅安装 Ghostty 配置
-
-# 服务、安全与开发工具
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --ssh                     # 仅配置 SSH 端口、密钥与登录策略
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --ufw                     # 仅安装与配置 UFW 防火墙
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fail2ban                # 仅安装与配置 Fail2ban
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --ssh --ufw --fail2ban    # 组合配置 SSH + UFW + Fail2ban
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --docker                  # 安装 Docker (可选官方/清华/阿里/腾讯源) 与配置 daemon.json
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --docker --ufw-docker     # 安装 Docker 并配置 ufw-docker 规则
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --mise                    # 仅安装 Mise（及可选 Node.js / pnpm）
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --deb-get                 # 仅安装与配置 deb-get
-
-# 国内 CNB 源与 GitHub 代理传参示例
-curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --fail2ban
-curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --starship --gh-proxy https://axisnow.gh-proxy.org/
-```
-
-| 参数 | 说明 |
-|------|------|
-| `--install` / `--update` | 安装或升级全局命令 `/usr/local/bin/dot` |
-| `--remove` / `--uninstall` | 卸载 `/usr/local/bin/dot`（保留所有个人配置与备份） |
-| `--menu` / `--all` | 强制进入交互菜单，或显式执行新机器完整初始化全流程 |
-| `--apt` / `--tools` | 统一 APT 软件包安装分支（基础工具 + Fish + 现代 CLI 工具） |
-| `--basic-tools` / `--cli-tools` | 仅安装基础工具或仅安装当前目标 Shell 现代 CLI 工具 |
-| `--bash-aliases` / `--fish-aliases` / `--aliases` | 仅更新 Bash、Fish 或当前目标 Shell 的 Aliases 文件 |
-| `--bash` / `--fish` | 仅运行 Bash 或 Fish 配置段（不含 Docker/SSH/安全服务） |
-| `--bash-config` / `--fish-config` / `--shell-config` | 仅安装对应 Shell 配置文件 |
-| `--omb` / `--fisher` | 仅安装 Oh My Bash 或 Fisher 及插件 |
-| `--starship` / `--fonts` | 仅配置 Starship 主题，或安装多款常见编程字体（可选 Nerd 版） |
-| `--git` / `--ghostty` | 仅安装并配置 `.gitconfig` 或 Ghostty 配置 |
-| `--mise` / `--deb-get` / `--apt-modernize` | 仅配置 Mise、deb-get 或 APT DEB822 (`.sources`) 源转换 |
-| `--docker` | 安装 Docker（官方 / 清华 / 阿里 / 腾讯源）并询问配置 `docker.eallion.com` 与禁用 IPv6 |
-| `--ssh` / `--ufw` / `--ufw-docker` / `--fail2ban` | 分别配置 SSH、UFW 防火墙、`ufw-docker` 与 Fail2ban |
-| `--user` / `--backup` | 检查/创建/切换用户与 `sudo` 免密，或仅备份现有配置文件 |
-| `--gh-proxy <URL>` | 预设 GitHub 加速前缀（传入 `none` 直连；交互模式下询问启用且不强制内网节点） |
-| `--raw-base <URL>` | 预设在线下载源（支持 URL、`github`、`cnb`） |
-| `-h` / `--help` | 查看完整参数说明 |
-
-#### 回滚配置
-
-如果安装后需要恢复之前的配置：
-
-```bash
-./install.sh --rollback
-```
-
-备份文件保存在 `~/.config/dotfiles/` 目录下，每次安装会创建带时间戳的备份。
-
-#### 清除备份
-
-如果不再需要备份文件，可以清除所有备份：
-
-```bash
-./install.sh --clean-backup
-```
+配置文件备份保存在 `~/.config/dotfiles/` 目录下（按时间戳归档）；可在交互菜单的「配置文件备份与回滚」分支中创建备份、从最新备份恢复或清除历史备份。
 
 #### 功能特性
 

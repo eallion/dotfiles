@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# 自适应 Shell 环境配置脚本与 dot 管理菜单，支持 bash 和 fish，支持全流程及按模块参数单独执行
+# 自适应 Shell 环境配置脚本与 dot 管理菜单，支持 bash 和 fish，通过交互式管理菜单完成全流程或单项配置
 # 注意：本脚本专为 Debian / Ubuntu (Deb 系) 系统设计，仅支持 Deb 系 Linux 发行版
 #
 set -e
@@ -111,72 +111,27 @@ detect_existing_ssh_port() {
 
 print_help() {
     cat <<'EOF'
-用法: dot [Shell] [模块参数...] [选项...]
-      setup.sh [Shell] [模块参数...] [选项...]
-      ./install.sh [Shell] [模块参数...] [选项...]
+用法: dot [选项]
+      setup.sh [选项]
+      ./install.sh [选项]
 
-无模块参数直接运行（如输入 dot）将进入交互式管理菜单；
-传入 bash / fish / --all 将执行新机器完整初始化全流程；
-传入一个或多个模块参数时，直接执行指定配置片段（支持自由组合）。
+不带参数直接运行将按顺序引导用户与权限检查、配置来源（本地 Clone / 远程在线）
+与目标 Shell 选择（Bash / Fish），随后进入交互式管理菜单完成全部或单项配置。
 
-Shell 目标:
-  bash               指定目标 Shell 为 bash（单独使用时跑完整流程）
-  fish               指定目标 Shell 为 fish（单独使用时跑完整流程）
-
-dot 命令自管理与维护:
-  --install          安装/修复全局命令 dot 至 /usr/local/bin/dot
-  --update           从最新源升级 /usr/local/bin/dot（支持 --local 本地更新）
-  --remove, --uninstall
-                     卸载 /usr/local/bin/dot（保留所有个人 dotfiles 配置）
-  -h, --help         显示本帮助信息并退出
-  -r, --rollback     从最新备份恢复配置文件
-  -c, --clean-backup 清除历史配置备份
-  --all              显式运行完整初始化配置流程
-  --menu             强制进入交互式管理菜单
-  --gh-proxy <URL>   指定 GitHub 加速前缀（传入 none 表示直连并跳过询问）
-  --raw-base <URL>   指定在线安装源（支持 URL、github、cnb）
-  --local, local     强制使用本地仓库模式
-
-独立功能模块参数（可单个使用，也可组合使用）:
-  --user, --sudo     仅检查/创建/切换用户及 sudo 免密权限配置
-  --backup           仅备份当前已有配置文件
-  --apt, --tools     统一 APT 软件包安装（基础工具 + CLI 工具 + Fish）
-  --basic-tools      仅安装基础工具 (curl, wget, git, ca-certificates, jq, neovim, ncurses-term)
-  --cli-tools        仅安装目标 Shell 对应的现代 CLI 工具
-  --starship         仅安装/更新 Starship 并配置主题 Preset
-  --fonts            安装编程字体（默认 JetBrains Maple Mono，含 JetBrains Mono/OpenMono 等，支持 Nerd 可选）
-  --bash             仅运行 Bash 配置段 (Oh My Bash + CLI 工具 + Bash 配置文件)
-  --fish             仅运行 Fish 配置段 (安装 Fish + CLI 工具 + Fish 配置 + Fisher)
-  --bash-config      仅安装 Bash 配置文件 (.bashrc, .aliases, .login_info.sh)
-  --fish-config      仅安装 Fish 配置文件 (config.fish, aliases.fish, fish_plugins, .login_info.sh)
-  --shell-config     仅安装当前/指定目标 Shell 的配置文件
-  --bash-aliases     仅更新 Bash Aliases (~/.aliases)
-  --fish-aliases     仅更新 Fish Aliases (~/.config/fish/functions/aliases.fish)
-  --aliases          仅更新目标 Shell 对应的 Aliases
-  --omb, --oh-my-bash 仅安装 Oh My Bash 与其 Starship 插件
-  --fisher           仅安装 Fisher 与 Fish 插件
-  --mise             仅安装与配置 Mise（及可选 Node.js / pnpm）
-  --deb-get          仅安装与配置 deb-get（含 eallion 软件源选项）
-  --apt-modernize, --apt-sources
-                     仅执行 APT 软件源 DEB822 (.sources) 转换与 i386 架构修复
-  --git              仅安装并交互配置 .gitconfig
-  --ghostty          仅安装 Ghostty 配置文件
-  --docker           仅安装 Docker（可选官方/清华/阿里/腾讯源）、用户组与 daemon.json
-  --ssh              仅配置 SSH 服务（端口、登录安全策略与公钥）
-  --ufw              仅安装与配置 UFW 防火墙
-  --ufw-docker       仅安装与配置 ufw-docker 规则
-  --fail2ban         仅安装与配置 Fail2ban (SSH 暴力破解防护)
+选项:
+  --install              安装/修复全局命令 dot 至 /usr/local/bin/dot
+  --update               升级全局命令 dot 至最新版本
+  --remove, --uninstall  卸载 /usr/local/bin/dot（保留个人 dotfiles 与备份）
+  -h, --help             显示本帮助信息并退出
 
 示例:
   dot
-  dot --install
+  ./install.sh
   dot --update
-  dot --bash-aliases
-  dot --fish-aliases
-  dot --ssh --ufw --fail2ban
-  dot --docker --ufw-docker
+  dot --remove
+  curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash
   curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --install
-  curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --fail2ban
+  curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --install
 EOF
 }
 
@@ -273,24 +228,9 @@ run_clean_backup() {
 }
 
 ###
-# 参数解析
+# 参数解析（仅保留 dot 命令安装、升级、卸载与帮助选项）
 ###
-RAW_ARGS=("$@")
-ACTION_MODE=""
-FORCE_LOCAL=false
-FORCE_MENU=false
-RAW_BASE_ARG=""
-ARG_SHELL=""
-RUN_FULL=false
-RUN_MENU=false
-
-declare -A MOD_SELECTED=()
-add_module() {
-    MOD_SELECTED["$1"]=1
-}
-has_module() {
-    [[ -n "${MOD_SELECTED[$1]:-}" ]]
-}
+ACTION_MODE="menu"
 
 parse_args() {
     while [[ $# -gt 0 ]]; do
@@ -310,180 +250,15 @@ parse_args() {
             --remove|--uninstall)
                 ACTION_MODE="remove-dot"
                 ;;
-            -r|--rollback)
-                ACTION_MODE="rollback"
-                ;;
-            -c|--clean-backup)
-                ACTION_MODE="clean-backup"
-                ;;
-            --local|local)
-                FORCE_LOCAL=true
-                ;;
-            --menu)
-                FORCE_MENU=true
-                ;;
-            --all)
-                RUN_FULL=true
-                ;;
-            bash|fish)
-                ARG_SHELL="$arg"
-                ;;
-            github|cnb|cnb.cool|https://*|http://*)
-                RAW_BASE_ARG="$arg"
-                ;;
-            --raw-base)
-                if [[ $# -eq 0 ]]; then
-                    echo "❌ 错误: --raw-base 缺少参数值" >&2
-                    exit 1
-                fi
-                RAW_BASE_ARG="$1"
-                shift
-                ;;
-            --raw-base=*)
-                RAW_BASE_ARG="${arg#*=}"
-                ;;
-            --gh-proxy)
-                if [[ $# -eq 0 ]]; then
-                    echo "❌ 错误: --gh-proxy 缺少参数值" >&2
-                    exit 1
-                fi
-                if [[ "$1" == "none" || -z "$1" ]]; then
-                    GH_PROXY=""
-                    GH_PROXY_CONFIGURED=true
-                else
-                    DOTFILES_GH_PROXY="$1"
-                fi
-                shift
-                ;;
-            --gh-proxy=*)
-                local proxy_val="${arg#*=}"
-                if [[ "$proxy_val" == "none" || -z "$proxy_val" ]]; then
-                    GH_PROXY=""
-                    GH_PROXY_CONFIGURED=true
-                else
-                    DOTFILES_GH_PROXY="$proxy_val"
-                fi
-                ;;
-            --user|--sudo)
-                add_module "user"
-                ;;
-            --backup)
-                add_module "backup"
-                ;;
-            --apt|--tools)
-                add_module "apt"
-                ;;
-            --basic-tools)
-                add_module "basic-tools"
-                ;;
-            --cli-tools)
-                add_module "cli-tools"
-                ;;
-            --starship)
-                add_module "starship"
-                ;;
-            --fonts)
-                add_module "fonts"
-                ;;
-            --bash)
-                ARG_SHELL="bash"
-                add_module "bash-section"
-                ;;
-            --fish)
-                ARG_SHELL="fish"
-                add_module "fish-section"
-                ;;
-            --bash-config)
-                ARG_SHELL="${ARG_SHELL:-bash}"
-                add_module "bash-config"
-                ;;
-            --fish-config)
-                ARG_SHELL="${ARG_SHELL:-fish}"
-                add_module "fish-config"
-                ;;
-            --shell-config)
-                add_module "shell-config"
-                ;;
-            --bash-aliases)
-                ARG_SHELL="${ARG_SHELL:-bash}"
-                add_module "bash-aliases"
-                ;;
-            --fish-aliases)
-                ARG_SHELL="${ARG_SHELL:-fish}"
-                add_module "fish-aliases"
-                ;;
-            --aliases)
-                add_module "aliases"
-                ;;
-            --omb|--oh-my-bash)
-                add_module "omb"
-                ;;
-            --fisher)
-                add_module "fisher"
-                ;;
-            --mise)
-                add_module "mise"
-                ;;
-            --deb-get)
-                add_module "deb-get"
-                ;;
-            --apt-modernize|--apt-sources)
-                add_module "apt-modernize"
-                ;;
-            --git)
-                add_module "git"
-                ;;
-            --ghostty)
-                add_module "ghostty"
-                ;;
-            --docker)
-                add_module "docker"
-                ;;
-            --ssh)
-                add_module "ssh"
-                ;;
-            --ufw)
-                add_module "ufw"
-                ;;
-            --ufw-docker)
-                add_module "ufw-docker"
-                ;;
-            --fail2ban)
-                add_module "fail2ban"
-                ;;
             "")
                 ;;
             *)
                 echo "❌ 错误: 未知参数 '$arg'" >&2
-                echo "运行 '$0 --help' 查看支持的所有参数。" >&2
+                echo "所有配置与维护操作已整合至交互菜单，请直接运行 'dot'，或执行 'dot --help' 查看支持选项。" >&2
                 exit 1
                 ;;
         esac
     done
-
-    if [[ "$ACTION_MODE" == "rollback" ]]; then
-        run_rollback
-        exit $?
-    elif [[ "$ACTION_MODE" == "clean-backup" ]]; then
-        run_clean_backup
-        exit $?
-    fi
-
-    if [[ -n "$ACTION_MODE" ]]; then
-        return 0
-    fi
-
-    if [[ "$FORCE_MENU" == true ]]; then
-        RUN_MENU=true
-    elif [[ "$RUN_FULL" == true ]]; then
-        RUN_MENU=false
-    elif [[ ${#MOD_SELECTED[@]} -eq 0 ]]; then
-        if [[ -n "$ARG_SHELL" ]]; then
-            RUN_FULL=true
-        else
-            RUN_MENU=true
-        fi
-    fi
 }
 parse_args "$@"
 
@@ -503,44 +278,10 @@ is_valid_repo_dir() {
 if is_valid_repo_dir "$SCRIPT_DIR"; then
     INSTALL_MODE="local"
     DOTFILES_DIR="$SCRIPT_DIR"
-elif [[ "$FORCE_LOCAL" == true ]] && is_valid_repo_dir "$PWD"; then
-    INSTALL_MODE="local"
-    DOTFILES_DIR="$PWD"
-elif [[ "$FORCE_LOCAL" == true ]] && [[ -f "$DOTFILES_REPO_FILE" ]]; then
-    local_saved_repo=$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)
-    if is_valid_repo_dir "$local_saved_repo"; then
-        INSTALL_MODE="local"
-        DOTFILES_DIR="$local_saved_repo"
-    fi
-fi
-
-if [[ "$INSTALL_MODE" == "local" && "$RUN_FULL" == true ]]; then
-    echo "✔ 检测到本地仓库: $DOTFILES_DIR，使用本地安装模式。"
 fi
 
 detect_raw_candidate() {
-    # 1. 优先检查环境变量
-    if [[ -n "$DOTFILES_RAW_BASE" ]]; then
-        echo "${DOTFILES_RAW_BASE%/}"
-        return 0
-    fi
-
-    # 2. 检查命令行显式传递的 URL 参数或镜像关键字
-    if [[ -n "$RAW_BASE_ARG" ]]; then
-        if [[ "$RAW_BASE_ARG" =~ ^https?:// ]]; then
-            local stripped="${RAW_BASE_ARG%/setup.sh*}"
-            echo "${stripped%/}"
-            return 0
-        elif [[ "$RAW_BASE_ARG" == "github" ]]; then
-            echo "$GH_MAIN_RAW"
-            return 0
-        elif [[ "$RAW_BASE_ARG" == "cnb" || "$RAW_BASE_ARG" == "cnb.cool" ]]; then
-            echo "$CNB_MAIN_RAW"
-            return 0
-        fi
-    fi
-
-    # 3. 尝试从管道命令探测入口 (Linux /proc 探测兄弟进程 curl/wget)
+    # 从管道命令探测入口 (Linux /proc 探测兄弟进程 curl/wget)
     if [[ -n "$PPID" && -d "/proc/$PPID" ]] && command -v pgrep &>/dev/null; then
         for pid in $(pgrep -P "$PPID" 2>/dev/null || true); do
             if [[ -r "/proc/$pid/cmdline" ]]; then
@@ -762,16 +503,6 @@ GH_PROXY=""
 
 select_github_proxy() {
     if [[ "$GH_PROXY_CONFIGURED" == true ]]; then
-        return 0
-    fi
-    if [[ -n "$DOTFILES_GH_PROXY" ]]; then
-        local env_proxy="${DOTFILES_GH_PROXY%/}"
-        if [[ ! "$env_proxy" =~ ^https?:// ]]; then
-            env_proxy="https://$env_proxy"
-        fi
-        GH_PROXY="${env_proxy}/"
-        GH_PROXY_CONFIGURED=true
-        echo "✔ 使用指定的 GitHub 加速节点: $GH_PROXY"
         return 0
     fi
 
@@ -1505,11 +1236,6 @@ handoff_to_user() {
     u_home=$(getent passwd "$target_u" 2>/dev/null | awk -F: '{print $6}')
     [[ -z "$u_home" ]] && u_home="/home/$target_u"
 
-    if has_module "user" && [[ "$RUN_FULL" == false && "$RUN_MENU" == false && ${#MOD_SELECTED[@]} -eq 1 ]]; then
-        echo "✔ 用户 $target_u 及权限配置已完成。"
-        exit 0
-    fi
-
     if [[ ! -x "$DOT_BIN_PATH" ]]; then
         printf "是否先安装全局命令 dot (%s)，方便切换至 %s 后直接使用? (Y/n) " "$DOT_BIN_PATH" "$target_u"
         local install_dot_now="Y"
@@ -1537,11 +1263,6 @@ handoff_to_user() {
     fi
 
     echo "▶ 正在切换至用户 $target_u 并继续执行..."
-    local quoted_args=""
-    if [[ ${#RAW_ARGS[@]} -gt 0 ]]; then
-        printf -v quoted_args '%q ' "${RAW_ARGS[@]}"
-    fi
-
     if [[ -x "$DOT_BIN_PATH" ]]; then
         if [[ "$INSTALL_MODE" == "local" && -n "$DOTFILES_DIR" ]]; then
             if [[ "$DOTFILES_DIR" == /root || "$DOTFILES_DIR" == /root/* ]]; then
@@ -1554,13 +1275,13 @@ handoff_to_user() {
                 mkdir -p "$u_home/.config/dotfiles"
                 printf '%s\n' "$handoff_repo" > "$u_home/.config/dotfiles/repo"
                 chown -R "$target_u:$u_grp" "$u_home/.config/dotfiles"
-                su - "$target_u" -c "dot --local $quoted_args"
             else
-                su - "$target_u" -c "cd '$DOTFILES_DIR' && dot --local $quoted_args"
+                mkdir -p "$u_home/.config/dotfiles"
+                printf '%s\n' "$DOTFILES_DIR" > "$u_home/.config/dotfiles/repo"
+                chown -R "$target_u:$u_grp" "$u_home/.config/dotfiles"
             fi
-        else
-            su - "$target_u" -c "dot $quoted_args"
         fi
+        su - "$target_u" -c "dot"
     elif [[ "$INSTALL_MODE" == "local" && -f "$SCRIPT_DIR/setup.sh" ]]; then
         if [[ "$SCRIPT_DIR" == /root || "$SCRIPT_DIR" == /root/* ]]; then
             local handoff_repo="$u_home/.local/share/dotfiles"
@@ -1569,15 +1290,15 @@ handoff_to_user() {
                 cp -a "$SCRIPT_DIR" "$handoff_repo"
                 chown -R "$target_u:$u_grp" "$handoff_repo"
             fi
-            su - "$target_u" -c "bash '$handoff_repo/setup.sh' $quoted_args"
+            su - "$target_u" -c "bash '$handoff_repo/setup.sh'"
         else
-            su - "$target_u" -c "bash '$SCRIPT_DIR/setup.sh' $quoted_args"
+            su - "$target_u" -c "bash '$SCRIPT_DIR/setup.sh'"
         fi
     else
         local raw_base_fallback
         raw_base_fallback="${ONLINE_RAW_BASE_URL:-$(detect_raw_candidate)}"
         ensure_cmd curl || exit 1
-        su - "$target_u" -c "curl -fsSL '${raw_base_fallback%/}/setup.sh' | bash -s -- $quoted_args"
+        su - "$target_u" -c "curl -fsSL '${raw_base_fallback%/}/setup.sh' | bash"
     fi
     exit 0
 }
@@ -1728,10 +1449,6 @@ detect_caller_shell() {
 select_target_shell() {
     local force_reselect="${1:-false}"
     if [[ "$force_reselect" != true && -n "$INSTALL_SHELL" ]]; then
-        return 0
-    fi
-    if [[ "$force_reselect" != true && -n "$ARG_SHELL" ]]; then
-        INSTALL_SHELL="$ARG_SHELL"
         return 0
     fi
 
@@ -3985,15 +3702,6 @@ print_completion_summary() {
         fi
         echo "============================================================"
     fi
-
-    echo ""
-    if [[ "$RUN_FULL" == true && -n "$INSTALL_SHELL" ]]; then
-        echo "$INSTALL_SHELL 环境配置完成。"
-    elif [[ "$RUN_MENU" == true ]]; then
-        echo "已退出 dot 管理菜单。"
-    else
-        echo "指定模块配置完成。"
-    fi
 }
 
 ###
@@ -4026,18 +3734,23 @@ _download_latest_setup_to() {
     local primary=""
     if [[ -n "$ONLINE_RAW_BASE_URL" ]]; then
         primary="${ONLINE_RAW_BASE_URL%/}/setup.sh"
-    elif [[ -n "$RAW_BASE_ARG" ]]; then
-        local cand
-        cand=$(detect_raw_candidate)
-        primary="${cand%/}/setup.sh"
+    else
+        local detected_base
+        detected_base=$(detect_raw_candidate)
+        [[ -n "$detected_base" ]] && primary="${detected_base%/}/setup.sh"
     fi
 
-    local candidates=()
-    [[ -n "$primary" ]] && candidates+=("$primary")
-    candidates+=("$(apply_gh_proxy "${GH_MAIN_RAW}/setup.sh")" "${GH_MAIN_RAW}/setup.sh" "${CNB_MAIN_RAW}/setup.sh")
+    local raw_candidates=()
+    [[ -n "$primary" ]] && raw_candidates+=("$primary")
+    local proxied_gh
+    proxied_gh=$(apply_gh_proxy "${GH_MAIN_RAW}/setup.sh")
+    raw_candidates+=("$proxied_gh" "${GH_MAIN_RAW}/setup.sh" "${CNB_MAIN_RAW}/setup.sh")
 
-    for url in "${candidates[@]}"; do
+    local seen="|"
+    for url in "${raw_candidates[@]}"; do
         [[ -z "$url" ]] && continue
+        [[ "$seen" == *"|${url}|"* ]] && continue
+        seen="${seen}${url}|"
         echo "▶ 尝试获取最新脚本: $url"
         if curl -fsSL --connect-timeout 5 -m 20 "$url" -o "$out_file" 2>/dev/null && \
            [[ -s "$out_file" ]] && bash -n "$out_file" 2>/dev/null && grep -q 'run_dot_menu' "$out_file" 2>/dev/null; then
@@ -4083,7 +3796,7 @@ run_dot_update() {
     TEMP_FILES+=("$tmp_new")
 
     local used_local=false
-    if [[ "$FORCE_LOCAL" == true && -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
+    if [[ -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
         cp -f "$DOTFILES_DIR/setup.sh" "$tmp_new"
         used_local=true
     elif [[ -f "$DOTFILES_REPO_FILE" ]]; then
@@ -4363,7 +4076,7 @@ menu_source_and_proxy() {
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
             1) INSTALL_MODE="online"; DOTFILES_DIR=""; SOURCE_PROMPTED=false; select_source_mode; _menu_pause ;;
-            2) GH_PROXY_CONFIGURED=false; DOTFILES_GH_PROXY=""; select_github_proxy; _menu_pause ;;
+            2) GH_PROXY_CONFIGURED=false; select_github_proxy; _menu_pause ;;
             3) ONLINE_RAW_BASE_URL=""; ensure_online_raw_base; _menu_pause ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
@@ -4412,7 +4125,7 @@ run_dot_menu() {
         echo ""
         echo "  -- 备份、源与 dot 自管理 --"
         echo "  [9]  配置文件备份与回滚 (备份 / 恢复 / 清除)"
-        echo "  [10] 用户与 sudo 权限配置 (--user)"
+        echo "  [10] 用户与 sudo 权限配置"
         echo "  [11] 升级 dot 命令 (--update)"
         echo "  [12] 安装 / 修复 dot 命令到 $DOT_BIN_PATH (--install)"
         echo "  [13] 卸载 dot 命令 (--remove / --uninstall)"
@@ -4427,9 +4140,7 @@ run_dot_menu() {
 
         case "$choice" in
             1)
-                RUN_FULL=true
                 run_full_setup
-                RUN_FULL=false
                 _menu_pause
                 ;;
             2)
@@ -4474,6 +4185,8 @@ run_dot_menu() {
             14) menu_source_and_proxy ;;
             0|q|Q)
                 print_completion_summary
+                echo ""
+                echo "已退出 dot 管理菜单。"
                 return 0
                 ;;
             *)
@@ -4486,175 +4199,24 @@ run_dot_menu() {
 main() {
     detect_caller_shell
 
-    if [[ "$ACTION_MODE" == "install-dot" ]]; then
-        install_dot_binary
-        return $?
-    elif [[ "$ACTION_MODE" == "update-dot" ]]; then
-        run_dot_update
-        return $?
-    elif [[ "$ACTION_MODE" == "remove-dot" ]]; then
-        run_dot_remove
-        return $?
-    fi
-
-    if [[ "$RUN_MENU" == true ]]; then
-        run_dot_menu
-        return 0
-    fi
-
-    if [[ "$RUN_FULL" == true ]]; then
-        handle_root_and_sudo true true
-        select_source_mode
-        select_target_shell
-        ensure_fish_installed true
-        run_full_setup
-        return 0
-    fi
-
-    local needs_sudo=false
-    local allow_user_switch=false
-    if has_module "user" || has_module "apt" || has_module "basic-tools" || has_module "cli-tools" || has_module "starship" || \
-       has_module "fonts" || has_module "fish-section" || has_module "bash-section" || has_module "mise" || \
-       has_module "deb-get" || has_module "apt-modernize" || has_module "docker" || has_module "ssh" || \
-       has_module "ufw" || has_module "ufw-docker" || has_module "fail2ban"; then
-        needs_sudo=true
-    fi
-    if has_module "omb" && { ! command -v curl &>/dev/null || ! command -v git &>/dev/null; }; then
-        needs_sudo=true
-    fi
-    if has_module "git" && ! command -v git &>/dev/null; then
-        needs_sudo=true
-    fi
-    if has_module "user"; then
-        allow_user_switch=true
-    fi
-
-    handle_root_and_sudo "$allow_user_switch" "$needs_sudo"
-
-    if has_module "apt" || has_module "cli-tools" || has_module "shell-config" || has_module "aliases"; then
-        select_target_shell
-    elif [[ -n "$ARG_SHELL" ]]; then
-        INSTALL_SHELL="$ARG_SHELL"
-    fi
-
-    cd ~
-
-    if has_module "user" && [[ ${#MOD_SELECTED[@]} -eq 1 ]]; then
-        echo "✔ 用户与 sudo 检查处理完成。"
-        return 0
-    fi
-
-    if has_module "backup"; then
-        run_backup false
-    fi
-
-    if has_module "fish-section"; then
-        INSTALL_SHELL="fish"
-        ensure_fish_installed true
-    fi
-
-    if has_module "apt"; then
-        run_apt_packages "menu"
-    else
-        if has_module "basic-tools"; then
-            run_basic_tools
-        fi
-
-        if has_module "cli-tools"; then
-            if [[ "$INSTALL_SHELL" == "fish" ]]; then
-                run_fish_cli_tools
-            else
-                run_bash_cli_tools
-            fi
-        fi
-    fi
-
-    if has_module "starship"; then
-        run_starship false
-    fi
-
-    if has_module "fonts"; then
-        run_fonts false
-    fi
-
-    if has_module "omb"; then
-        run_omb false
-    elif has_module "bash-section"; then
-        run_omb true
-    fi
-
-    if has_module "bash-section"; then
-        if ! has_module "apt" && ! has_module "cli-tools"; then
-            run_bash_cli_tools
-        fi
-        run_bash_config
-    elif has_module "bash-config" || { has_module "shell-config" && [[ "$INSTALL_SHELL" == "bash" ]]; }; then
-        run_bash_config
-    elif has_module "bash-aliases" || { has_module "aliases" && [[ "$INSTALL_SHELL" == "bash" ]]; }; then
-        run_bash_aliases
-    fi
-
-    if has_module "fish-section"; then
-        if ! has_module "apt" && ! has_module "cli-tools"; then
-            run_fish_cli_tools
-        fi
-        run_fish_config
-        install_fisher_plugins
-        echo "------------------------------"
-    else
-        if has_module "fish-config" || { has_module "shell-config" && [[ "$INSTALL_SHELL" == "fish" ]]; }; then
-            run_fish_config
-        elif has_module "fish-aliases" || { has_module "aliases" && [[ "$INSTALL_SHELL" == "fish" ]]; }; then
-            run_fish_aliases
-        fi
-
-        if has_module "fisher"; then
-            install_fisher_plugins
-            echo "------------------------------"
-        fi
-    fi
-
-    if has_module "mise"; then
-        run_mise false
-    fi
-
-    if has_module "deb-get"; then
-        run_deb_get false
-    fi
-
-    if has_module "apt-modernize"; then
-        run_apt_modernize true
-    fi
-
-    if has_module "git"; then
-        run_git_config false
-    fi
-
-    if has_module "ghostty"; then
-        run_ghostty_config false
-    fi
-
-    if has_module "docker"; then
-        run_docker false
-    fi
-
-    if has_module "ssh"; then
-        run_ssh false
-    fi
-
-    if has_module "ufw"; then
-        run_ufw false
-    fi
-
-    if has_module "ufw-docker"; then
-        run_ufw_docker false
-    fi
-
-    if has_module "fail2ban"; then
-        run_fail2ban false
-    fi
-
-    print_completion_summary
+    case "$ACTION_MODE" in
+        install-dot)
+            install_dot_binary
+            return $?
+            ;;
+        update-dot)
+            run_dot_update
+            return $?
+            ;;
+        remove-dot)
+            run_dot_remove
+            return $?
+            ;;
+        *)
+            run_dot_menu
+            return 0
+            ;;
+    esac
 }
 
 main
