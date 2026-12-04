@@ -1,19 +1,32 @@
 #!/bin/bash
 #
-# 自适应 Shell 环境配置脚本，支持 bash 和 fish，支持全流程及按模块参数单独执行
+# 自适应 Shell 环境配置脚本与 dot 管理菜单，支持 bash 和 fish，支持全流程及按模块参数单独执行
 # 注意：本脚本专为 Debian / Ubuntu (Deb 系) 系统设计，仅支持 Deb 系 Linux 发行版
 #
 set -e
 
+if [[ ":$PATH:" != *":/usr/sbin:"* ]]; then
+    export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+fi
+
+DOT_BIN_PATH="/usr/local/bin/dot"
+DOTFILES_STATE_DIR="$HOME/.config/dotfiles"
+DOTFILES_REPO_FILE="$DOTFILES_STATE_DIR/repo"
+DOTFILES_DEFAULT_CLONE_DIR="$HOME/.local/share/dotfiles"
+GH_MAIN_RAW="https://raw.githubusercontent.com/eallion/dotfiles/main"
+CNB_MAIN_RAW="https://cnb.cool/eallion/dotfiles/-/git/raw/main"
+GH_REPO_URL="https://github.com/eallion/dotfiles.git"
+CNB_REPO_URL="https://cnb.cool/eallion/dotfiles.git"
+
 TEMP_FILES=()
 cleanup_temp() {
     for f in "${TEMP_FILES[@]}"; do
-        rm -f "$f" 2>/dev/null
+        rm -rf "$f" 2>/dev/null || true
     done
 }
 trap cleanup_temp EXIT
 
-# 服务待重启标记（保证所有配置过程中不主动重启服务，推迟至脚本末尾提示）
+# 服务待重启标记（保证所有配置过程中不主动重启服务，推迟至脚本末尾或退出菜单时提示）
 DOCKER_NEEDS_RESTART=false
 SSH_NEEDS_RESTART=false
 SSH_RESTART_PORT=""
@@ -21,6 +34,8 @@ UFW_NEEDS_RELOAD=false
 FAIL2BAN_NEEDS_RESTART=false
 APT_UPDATED=false
 GH_PROXY_CONFIGURED=false
+SOURCE_PROMPTED=false
+SUDO_VERIFIED=false
 ADD_DOCKER_GRP="N"
 SHELL_RELOAD_HINT=false
 SUDO=""
@@ -33,6 +48,9 @@ declare -A PKG_CMD_MAP=(
     [ripgrep]="rg"
     [fd-find]="fd"
     [bat]="batcat"
+    [gnupg]="gpg"
+    [fontconfig]="fc-cache"
+    [ncurses-bin]="tput"
 )
 
 is_installed() {
@@ -44,9 +62,34 @@ is_installed() {
 
 ensure_apt_updated() {
     if [[ "$APT_UPDATED" == false ]]; then
+        ensure_sudo_ready || return 1
         echo "▶ 正在更新包管理器索引..."
         $SUDO apt-get update -y
         APT_UPDATED=true
+    fi
+}
+
+ensure_cmd() {
+    local cmd="$1"
+    local pkg="${2:-$1}"
+    if command -v "$cmd" &>/dev/null; then
+        return 0
+    fi
+    ensure_sudo_ready || return 1
+    echo "▶ 检测到系统缺少 $cmd，正在通过 apt 安装 ($pkg)..."
+    ensure_apt_updated
+    if [[ "$pkg" == "curl" || "$pkg" == "git" ]]; then
+        $SUDO apt-get install -y "$pkg" ca-certificates
+    else
+        $SUDO apt-get install -y "$pkg"
+    fi
+}
+
+ensure_ca_certificates() {
+    if [[ ! -d /etc/ssl/certs ]] || ! ls /etc/ssl/certs/*.pem /etc/ssl/certs/*.crt &>/dev/null 2>&1; then
+        ensure_sudo_ready || return 1
+        ensure_apt_updated
+        $SUDO apt-get install -y ca-certificates
     fi
 }
 
@@ -68,38 +111,48 @@ detect_existing_ssh_port() {
 
 print_help() {
     cat <<'EOF'
-用法: setup.sh [Shell] [模块参数...] [选项...]
+用法: dot [Shell] [模块参数...] [选项...]
+      setup.sh [Shell] [模块参数...] [选项...]
       ./install.sh [Shell] [模块参数...] [选项...]
 
-不带模块参数运行（或仅传入 bash / fish）将执行完整交互式配置流程；
-传入一个或多个模块参数时，仅执行指定的配置片段（支持自由组合）。
+无模块参数直接运行（如输入 dot）将进入交互式管理菜单；
+传入 bash / fish / --all 将执行新机器完整初始化全流程；
+传入一个或多个模块参数时，直接执行指定配置片段（支持自由组合）。
 
 Shell 目标:
   bash               指定目标 Shell 为 bash（单独使用时跑完整流程）
   fish               指定目标 Shell 为 fish（单独使用时跑完整流程）
 
-通用与维护参数:
+dot 命令自管理与维护:
+  --install          安装/修复全局命令 dot 至 /usr/local/bin/dot
+  --update           从最新源升级 /usr/local/bin/dot（支持 --local 本地更新）
+  --remove, --uninstall
+                     卸载 /usr/local/bin/dot（保留所有个人 dotfiles 配置）
   -h, --help         显示本帮助信息并退出
   -r, --rollback     从最新备份恢复配置文件
   -c, --clean-backup 清除历史配置备份
-  --all              显式运行完整配置流程
+  --all              显式运行完整初始化配置流程
+  --menu             强制进入交互式管理菜单
   --gh-proxy <URL>   指定 GitHub 加速前缀（传入 none 表示直连并跳过询问）
   --raw-base <URL>   指定在线安装源（支持 URL、github、cnb）
   --local, local     强制使用本地仓库模式
 
 独立功能模块参数（可单个使用，也可组合使用）:
-  --user, --sudo     仅检查/创建普通用户并配置 sudo 免密权限
+  --user, --sudo     仅检查/创建/切换用户及 sudo 免密权限配置
   --backup           仅备份当前已有配置文件
-  --basic-tools      仅安装基础工具 (curl, wget, git, jq, neovim 等)
+  --apt, --tools     统一 APT 软件包安装（基础工具 + CLI 工具 + Fish）
+  --basic-tools      仅安装基础工具 (curl, wget, git, ca-certificates, jq, neovim, ncurses-term)
   --cli-tools        仅安装目标 Shell 对应的现代 CLI 工具
-  --tools            同时运行基础工具与现代 CLI 工具安装
   --starship         仅安装/更新 Starship 并配置主题 Preset
-  --fonts            仅安装 JetBrains Maple Mono 字体
+  --fonts            安装编程字体（默认 JetBrains Maple Mono，含 JetBrains Mono/OpenMono 等，支持 Nerd 可选）
   --bash             仅运行 Bash 配置段 (Oh My Bash + CLI 工具 + Bash 配置文件)
   --fish             仅运行 Fish 配置段 (安装 Fish + CLI 工具 + Fish 配置 + Fisher)
   --bash-config      仅安装 Bash 配置文件 (.bashrc, .aliases, .login_info.sh)
   --fish-config      仅安装 Fish 配置文件 (config.fish, aliases.fish, fish_plugins, .login_info.sh)
   --shell-config     仅安装当前/指定目标 Shell 的配置文件
+  --bash-aliases     仅更新 Bash Aliases (~/.aliases)
+  --fish-aliases     仅更新 Fish Aliases (~/.config/fish/functions/aliases.fish)
+  --aliases          仅更新目标 Shell 对应的 Aliases
   --omb, --oh-my-bash 仅安装 Oh My Bash 与其 Starship 插件
   --fisher           仅安装 Fisher 与 Fish 插件
   --mise             仅安装与配置 Mise（及可选 Node.js / pnpm）
@@ -108,17 +161,21 @@ Shell 目标:
                      仅执行 APT 软件源 DEB822 (.sources) 转换与 i386 架构修复
   --git              仅安装并交互配置 .gitconfig
   --ghostty          仅安装 Ghostty 配置文件
-  --docker           仅安装 Docker、配置 docker 用户组与 /etc/docker/daemon.json
+  --docker           仅安装 Docker（可选官方/清华/阿里/腾讯源）、用户组与 daemon.json
   --ssh              仅配置 SSH 服务（端口、登录安全策略与公钥）
   --ufw              仅安装与配置 UFW 防火墙
   --ufw-docker       仅安装与配置 ufw-docker 规则
   --fail2ban         仅安装与配置 Fail2ban (SSH 暴力破解防护)
 
 示例:
-  ./setup.sh --fail2ban
-  ./setup.sh --ssh --ufw --fail2ban
-  ./setup.sh --docker --ufw-docker
-  ./setup.sh --starship --gh-proxy https://github.eallion.com/
+  dot
+  dot --install
+  dot --update
+  dot --bash-aliases
+  dot --fish-aliases
+  dot --ssh --ufw --fail2ban
+  dot --docker --ufw-docker
+  curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --install
   curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --fail2ban
 EOF
 }
@@ -131,20 +188,23 @@ run_rollback() {
     if [[ ! -d "$backup_dir" ]]; then
         echo "❌ 未找到备份目录: $backup_dir"
         echo "没有可回滚的配置。"
-        exit 1
+        return 1
+    fi
+
+    local backups_list
+    backups_list=$(find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -r | head -10)
+    if [[ -z "$backups_list" ]]; then
+        echo "❌ 未找到任何时间戳备份目录。"
+        return 1
     fi
 
     echo "=== 配置回滚 ==="
     echo "可用备份:"
-    ls -1 "$backup_dir" 2>/dev/null | sort -r | head -10
+    echo "$backups_list"
     echo ""
 
     local latest_backup
-    latest_backup=$(ls -1 "$backup_dir" 2>/dev/null | sort -r | head -1)
-    if [[ -z "$latest_backup" ]]; then
-        echo "❌ 未找到任何备份。"
-        exit 1
-    fi
+    latest_backup=$(echo "$backups_list" | head -n1)
 
     printf "使用最新备份 '%s' 进行回滚? (y/N) " "$latest_backup"
     local confirm_rollback="N"
@@ -154,20 +214,20 @@ run_rollback() {
         local backup_path="$backup_dir/$latest_backup"
         echo "▶ 正在回滚配置..."
 
-        find "$backup_path" -type f | while read -r file; do
+        while IFS= read -r file; do
             local rel_path="${file#$backup_path/}"
             local dest="$HOME/$rel_path"
             mkdir -p "$(dirname "$dest")"
             cp -f "$file" "$dest"
             echo "✔ 已恢复 ~/$rel_path"
-        done
+        done < <(find "$backup_path" -type f)
 
         echo ""
         echo "✅ 回滚完成！请重启终端或运行 source 命令应用更改。"
     else
         echo "⏭ 回滚已取消。"
     fi
-    exit 0
+    return 0
 }
 
 run_clean_backup() {
@@ -175,34 +235,41 @@ run_clean_backup() {
     if [[ ! -d "$backup_dir" ]]; then
         echo "❌ 未找到备份目录: $backup_dir"
         echo "没有需要清除的备份。"
-        exit 0
+        return 0
     fi
 
-    local backup_count
-    backup_count=$(ls -1 "$backup_dir" 2>/dev/null | wc -l)
+    local backups_list
+    backups_list=$(find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -r)
+    local backup_count=0
+    if [[ -n "$backups_list" ]]; then
+        backup_count=$(echo "$backups_list" | wc -l)
+    fi
+
     if [[ "$backup_count" -eq 0 ]]; then
-        echo "❌ 备份目录为空，没有需要清除的备份。"
-        exit 0
+        echo "ℹ 没有需要清除的历史配置备份。"
+        return 0
     fi
 
     echo "=== 清除备份 ==="
     echo "备份目录: $backup_dir"
     echo "备份数量: $backup_count"
     echo ""
-    ls -1 "$backup_dir" 2>/dev/null | sort -r | head -10
+    echo "$backups_list" | head -10
     echo ""
 
-    printf "确定要清除所有备份吗? (y/N) "
+    printf "确定要清除所有历史配置备份吗? (y/N) "
     local confirm_clean="N"
     if read confirm_clean < /dev/tty; then :; else confirm_clean="N"; echo ""; fi
 
     if [[ "$confirm_clean" =~ ^[Yy]$ ]]; then
-        rm -rf "$backup_dir"
-        echo "✔ 所有备份已清除。"
+        while IFS= read -r bdir; do
+            rm -rf "$backup_dir/$bdir"
+        done <<< "$backups_list"
+        echo "✔ 所有历史配置备份已清除。"
     else
         echo "⏭ 清除已取消。"
     fi
-    exit 0
+    return 0
 }
 
 ###
@@ -211,9 +278,11 @@ run_clean_backup() {
 RAW_ARGS=("$@")
 ACTION_MODE=""
 FORCE_LOCAL=false
+FORCE_MENU=false
 RAW_BASE_ARG=""
 ARG_SHELL=""
 RUN_FULL=false
+RUN_MENU=false
 
 declare -A MOD_SELECTED=()
 add_module() {
@@ -232,6 +301,15 @@ parse_args() {
                 print_help
                 exit 0
                 ;;
+            --install)
+                ACTION_MODE="install-dot"
+                ;;
+            --update)
+                ACTION_MODE="update-dot"
+                ;;
+            --remove|--uninstall)
+                ACTION_MODE="remove-dot"
+                ;;
             -r|--rollback)
                 ACTION_MODE="rollback"
                 ;;
@@ -240,6 +318,9 @@ parse_args() {
                 ;;
             --local|local)
                 FORCE_LOCAL=true
+                ;;
+            --menu)
+                FORCE_MENU=true
                 ;;
             --all)
                 RUN_FULL=true
@@ -289,14 +370,13 @@ parse_args() {
             --backup)
                 add_module "backup"
                 ;;
+            --apt|--tools)
+                add_module "apt"
+                ;;
             --basic-tools)
                 add_module "basic-tools"
                 ;;
             --cli-tools)
-                add_module "cli-tools"
-                ;;
-            --tools)
-                add_module "basic-tools"
                 add_module "cli-tools"
                 ;;
             --starship)
@@ -323,6 +403,17 @@ parse_args() {
                 ;;
             --shell-config)
                 add_module "shell-config"
+                ;;
+            --bash-aliases)
+                ARG_SHELL="${ARG_SHELL:-bash}"
+                add_module "bash-aliases"
+                ;;
+            --fish-aliases)
+                ARG_SHELL="${ARG_SHELL:-fish}"
+                add_module "fish-aliases"
+                ;;
+            --aliases)
+                add_module "aliases"
                 ;;
             --omb|--oh-my-bash)
                 add_module "omb"
@@ -372,12 +463,26 @@ parse_args() {
 
     if [[ "$ACTION_MODE" == "rollback" ]]; then
         run_rollback
+        exit $?
     elif [[ "$ACTION_MODE" == "clean-backup" ]]; then
         run_clean_backup
+        exit $?
     fi
 
-    if [[ ${#MOD_SELECTED[@]} -eq 0 ]]; then
-        RUN_FULL=true
+    if [[ -n "$ACTION_MODE" ]]; then
+        return 0
+    fi
+
+    if [[ "$FORCE_MENU" == true ]]; then
+        RUN_MENU=true
+    elif [[ "$RUN_FULL" == true ]]; then
+        RUN_MENU=false
+    elif [[ ${#MOD_SELECTED[@]} -eq 0 ]]; then
+        if [[ -n "$ARG_SHELL" ]]; then
+            RUN_FULL=true
+        else
+            RUN_MENU=true
+        fi
     fi
 }
 parse_args "$@"
@@ -390,113 +495,129 @@ INSTALL_MODE="online"
 DOTFILES_DIR=""
 ONLINE_RAW_BASE_URL=""
 
-if [[ "$FORCE_LOCAL" == true ]] || [[ -f "$SCRIPT_DIR/setup.sh" && -f "$SCRIPT_DIR/.aliases" && -d "$SCRIPT_DIR/.config" ]]; then
+is_valid_repo_dir() {
+    local d="$1"
+    [[ -n "$d" && -f "$d/setup.sh" && -f "$d/.aliases" && -d "$d/.config" ]]
+}
+
+if is_valid_repo_dir "$SCRIPT_DIR"; then
     INSTALL_MODE="local"
     DOTFILES_DIR="$SCRIPT_DIR"
-    if [[ "$RUN_FULL" == true ]]; then
-        echo "✔ 检测到本地仓库: $DOTFILES_DIR，使用本地安装模式。"
+elif [[ "$FORCE_LOCAL" == true ]] && is_valid_repo_dir "$PWD"; then
+    INSTALL_MODE="local"
+    DOTFILES_DIR="$PWD"
+elif [[ "$FORCE_LOCAL" == true ]] && [[ -f "$DOTFILES_REPO_FILE" ]]; then
+    local_saved_repo=$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)
+    if is_valid_repo_dir "$local_saved_repo"; then
+        INSTALL_MODE="local"
+        DOTFILES_DIR="$local_saved_repo"
     fi
-else
-    detect_raw_candidate() {
-        # 1. 优先检查环境变量
-        if [[ -n "$DOTFILES_RAW_BASE" ]]; then
-            echo "${DOTFILES_RAW_BASE%/}"
-            return 0
-        fi
-
-        # 2. 检查命令行显式传递的 URL 参数或镜像关键字
-        if [[ -n "$RAW_BASE_ARG" ]]; then
-            if [[ "$RAW_BASE_ARG" =~ ^https?:// ]]; then
-                local stripped="${RAW_BASE_ARG%/setup.sh*}"
-                echo "${stripped%/}"
-                return 0
-            elif [[ "$RAW_BASE_ARG" == "github" ]]; then
-                echo "https://raw.githubusercontent.com/eallion/dotfiles/main"
-                return 0
-            elif [[ "$RAW_BASE_ARG" == "cnb" || "$RAW_BASE_ARG" == "cnb.cool" ]]; then
-                echo "https://cnb.cool/eallion/dotfiles/-/git/raw/main"
-                return 0
-            fi
-        fi
-
-        # 3. 尝试从管道命令探测入口 (Linux /proc 探测兄弟进程 curl/wget)
-        if [[ -n "$PPID" && -d "/proc/$PPID" ]]; then
-            for pid in $(pgrep -P "$PPID" 2>/dev/null); do
-                if [[ -r "/proc/$pid/cmdline" ]]; then
-                    local cmdline
-                    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
-                    if [[ "$cmdline" =~ (https?://[^ ]+setup\.sh[^ ]*) ]]; then
-                        local full_url="${BASH_REMATCH[1]}"
-                        local base_url="${full_url%/setup.sh*}"
-                        echo "${base_url%/}"
-                        return 0
-                    elif [[ "$cmdline" =~ (https?://[^ ]+dotfiles[^ ]*) ]]; then
-                        local full_url="${BASH_REMATCH[1]}"
-                        local base_url="${full_url%/setup.sh*}"
-                        echo "${base_url%/}"
-                        return 0
-                    fi
-                fi
-            done
-        fi
-
-        # 默认使用 GitHub 源候选
-        echo "https://raw.githubusercontent.com/eallion/dotfiles/main"
-    }
-
-    resolve_raw_base_url() {
-        if [[ -n "$ONLINE_RAW_BASE_URL" ]]; then
-            return 0
-        fi
-        local candidate
-        candidate=$(detect_raw_candidate)
-
-        echo "▶ 正在检测安装源连通性: $candidate" >&2
-        if curl -fsSL --connect-timeout 2 -m 3 "${candidate}/.aliases" >/dev/null 2>&1; then
-            echo "✔ 安装源连通性测试通过。" >&2
-            ONLINE_RAW_BASE_URL="$candidate"
-            return 0
-        fi
-
-        # 探活失败时，不自动切换，必须询问用户
-        echo "------------------------------" >&2
-        echo "⚠ 检测到当前安装源无法连通: $candidate" >&2
-        echo "▶ 请选择要使用的安装源：" >&2
-        echo "   1) cnb.cool (腾讯云 CNB 国内镜像，推荐)" >&2
-        echo "   2) 保持原样继续尝试" >&2
-        echo "   3) 自定义 Raw 基础链接" >&2
-        printf "请输入序号 (1-3，默认 1): " >&2
-
-        local choice="1"
-        if read choice < /dev/tty; then :; else choice="1"; echo "" >&2; fi
-        [[ -z "$choice" ]] && choice="1"
-
-        case "$choice" in
-            1)
-                ONLINE_RAW_BASE_URL="https://cnb.cool/eallion/dotfiles/-/git/raw/main"
-                ;;
-            2)
-                ONLINE_RAW_BASE_URL="$candidate"
-                ;;
-            3)
-                printf "请输入自定义 Raw 基础链接 (例如 https://cnb.cool/eallion/dotfiles/-/git/raw/main): " >&2
-                local custom_url=""
-                read custom_url < /dev/tty
-                custom_url="${custom_url%/}"
-                if [[ -n "$custom_url" ]]; then
-                    ONLINE_RAW_BASE_URL="$custom_url"
-                else
-                    echo "⚠ 输入为空，保持原样。" >&2
-                    ONLINE_RAW_BASE_URL="$candidate"
-                fi
-                ;;
-            *)
-                echo "⚠ 无效输入，默认使用 CNB 国内镜像。" >&2
-                ONLINE_RAW_BASE_URL="https://cnb.cool/eallion/dotfiles/-/git/raw/main"
-                ;;
-        esac
-    }
 fi
+
+if [[ "$INSTALL_MODE" == "local" && "$RUN_FULL" == true ]]; then
+    echo "✔ 检测到本地仓库: $DOTFILES_DIR，使用本地安装模式。"
+fi
+
+detect_raw_candidate() {
+    # 1. 优先检查环境变量
+    if [[ -n "$DOTFILES_RAW_BASE" ]]; then
+        echo "${DOTFILES_RAW_BASE%/}"
+        return 0
+    fi
+
+    # 2. 检查命令行显式传递的 URL 参数或镜像关键字
+    if [[ -n "$RAW_BASE_ARG" ]]; then
+        if [[ "$RAW_BASE_ARG" =~ ^https?:// ]]; then
+            local stripped="${RAW_BASE_ARG%/setup.sh*}"
+            echo "${stripped%/}"
+            return 0
+        elif [[ "$RAW_BASE_ARG" == "github" ]]; then
+            echo "$GH_MAIN_RAW"
+            return 0
+        elif [[ "$RAW_BASE_ARG" == "cnb" || "$RAW_BASE_ARG" == "cnb.cool" ]]; then
+            echo "$CNB_MAIN_RAW"
+            return 0
+        fi
+    fi
+
+    # 3. 尝试从管道命令探测入口 (Linux /proc 探测兄弟进程 curl/wget)
+    if [[ -n "$PPID" && -d "/proc/$PPID" ]] && command -v pgrep &>/dev/null; then
+        for pid in $(pgrep -P "$PPID" 2>/dev/null || true); do
+            if [[ -r "/proc/$pid/cmdline" ]]; then
+                local cmdline
+                cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+                if [[ "$cmdline" =~ (https?://[^ ]+setup\.sh[^ ]*) ]]; then
+                    local full_url="${BASH_REMATCH[1]}"
+                    local base_url="${full_url%/setup.sh*}"
+                    echo "${base_url%/}"
+                    return 0
+                elif [[ "$cmdline" =~ (https?://[^ ]+dotfiles[^ ]*) ]]; then
+                    local full_url="${BASH_REMATCH[1]}"
+                    local base_url="${full_url%/setup.sh*}"
+                    echo "${base_url%/}"
+                    return 0
+                fi
+            fi
+        done
+    fi
+
+    echo "$GH_MAIN_RAW"
+}
+
+resolve_raw_base_url() {
+    if [[ -n "$ONLINE_RAW_BASE_URL" ]]; then
+        return 0
+    fi
+    ensure_cmd curl || return 1
+    ensure_ca_certificates || true
+
+    local candidate
+    candidate=$(detect_raw_candidate)
+
+    echo "▶ 正在检测安装源连通性: $candidate" >&2
+    if curl -fsSL --connect-timeout 2 -m 3 "${candidate}/.aliases" >/dev/null 2>&1; then
+        echo "✔ 安装源连通性测试通过。" >&2
+        ONLINE_RAW_BASE_URL="$candidate"
+        return 0
+    fi
+
+    echo "------------------------------" >&2
+    echo "⚠ 检测到当前安装源无法连通: $candidate" >&2
+    echo "▶ 请选择要使用的在线安装源：" >&2
+    echo "   1) cnb.cool (腾讯云 CNB 国内镜像，推荐)" >&2
+    echo "   2) 保持原样继续尝试 ($candidate)" >&2
+    echo "   3) 自定义 Raw 基础链接" >&2
+    printf "请输入序号 (1-3，默认 1): " >&2
+
+    local choice="1"
+    if read choice < /dev/tty; then :; else choice="1"; echo "" >&2; fi
+    [[ -z "$choice" ]] && choice="1"
+
+    case "$choice" in
+        1)
+            ONLINE_RAW_BASE_URL="$CNB_MAIN_RAW"
+            ;;
+        2)
+            ONLINE_RAW_BASE_URL="$candidate"
+            ;;
+        3)
+            printf "请输入自定义 Raw 基础链接 (例如 %s): " "$CNB_MAIN_RAW" >&2
+            local custom_url=""
+            read custom_url < /dev/tty
+            custom_url="${custom_url%/}"
+            if [[ -n "$custom_url" ]]; then
+                ONLINE_RAW_BASE_URL="$custom_url"
+            else
+                echo "⚠ 输入为空，保持原样。" >&2
+                ONLINE_RAW_BASE_URL="$candidate"
+            fi
+            ;;
+        *)
+            echo "⚠ 无效输入，默认使用 CNB 国内镜像。" >&2
+            ONLINE_RAW_BASE_URL="$CNB_MAIN_RAW"
+            ;;
+    esac
+}
 
 ensure_online_raw_base() {
     if [[ "$INSTALL_MODE" == "online" && -z "$ONLINE_RAW_BASE_URL" ]]; then
@@ -505,8 +626,137 @@ ensure_online_raw_base() {
     fi
 }
 
+select_source_mode() {
+    if [[ "$SOURCE_PROMPTED" == true ]]; then
+        return 0
+    fi
+    SOURCE_PROMPTED=true
+
+    if [[ "$INSTALL_MODE" == "local" ]]; then
+        return 0
+    fi
+
+    if [[ -f "$DOTFILES_REPO_FILE" ]]; then
+        local remembered_repo
+        remembered_repo=$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)
+        if is_valid_repo_dir "$remembered_repo"; then
+            echo "------------------------------"
+            echo "ℹ 检测到已本地 clone 的 dotfiles 仓库: $remembered_repo"
+            printf "是否使用该本地仓库进行配置 (输入 n 则保持远程在线拉取)? (Y/n) "
+            local use_saved="Y"
+            if read use_saved < /dev/tty 2>/dev/null; then :; else use_saved="Y"; echo ""; fi
+            [[ -z "$use_saved" ]] && use_saved="Y"
+            if [[ "$use_saved" =~ ^[Yy]$ ]]; then
+                INSTALL_MODE="local"
+                DOTFILES_DIR="$remembered_repo"
+                if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
+                    printf "是否先执行 git pull 同步本地仓库最新改动? (y/N) "
+                    local pull_saved="N"
+                    if read pull_saved < /dev/tty 2>/dev/null; then :; else pull_saved="N"; echo ""; fi
+                    if [[ "$pull_saved" =~ ^[Yy]$ ]]; then
+                        git -C "$DOTFILES_DIR" pull --ff-only || echo "⚠ git pull 同步失败，将继续使用当前本地文件。"
+                    fi
+                fi
+                echo "✔ 已切换为本地仓库模式: $DOTFILES_DIR"
+                return 0
+            fi
+        fi
+    fi
+
+    echo "------------------------------"
+    echo "=== 配置源文件获取方式 ==="
+    echo "▶ 当前未检测到本地仓库，请选择配置来源："
+    echo "   1) 保持使用远程在线模式 (按需拉取，不保留本地仓库，默认)"
+    echo "   2) 将 dotfiles 仓库 clone 到本地后使用 (方便长期维护与离线查看)"
+    printf "请输入序号 (1-2，默认 1): "
+
+    local src_choice="1"
+    if read src_choice < /dev/tty 2>/dev/null; then :; else src_choice="1"; echo ""; fi
+    [[ -z "$src_choice" ]] && src_choice="1"
+
+    if [[ "$src_choice" == "2" ]]; then
+        ensure_cmd git || return 0
+        ensure_cmd curl || true
+
+        echo "▶ 请选择 Git 仓库来源："
+        echo "   1) GitHub (https://github.com/eallion/dotfiles.git)"
+        echo "   2) CNB 国内镜像 (https://cnb.cool/eallion/dotfiles.git)"
+        echo "   3) 自定义 Git 仓库地址"
+        printf "请输入序号 (1-3，默认 1): "
+        local repo_choice="1"
+        if read repo_choice < /dev/tty 2>/dev/null; then :; else repo_choice="1"; echo ""; fi
+        [[ -z "$repo_choice" ]] && repo_choice="1"
+
+        local clone_url="$GH_REPO_URL"
+        case "$repo_choice" in
+            1)
+                ensure_github_proxy
+                clone_url=$(apply_gh_proxy "$GH_REPO_URL")
+                ;;
+            2)
+                clone_url="$CNB_REPO_URL"
+                ;;
+            3)
+                printf "请输入自定义 Git 仓库地址: "
+                local custom_clone_url=""
+                if read custom_clone_url < /dev/tty 2>/dev/null; then :; else custom_clone_url=""; echo ""; fi
+                [[ -n "$custom_clone_url" ]] && clone_url="$custom_clone_url"
+                ;;
+            *)
+                ensure_github_proxy
+                clone_url=$(apply_gh_proxy "$GH_REPO_URL")
+                ;;
+        esac
+
+        printf "请输入本地保存目录 (默认 %s): " "$DOTFILES_DEFAULT_CLONE_DIR"
+        local clone_dir=""
+        if read clone_dir < /dev/tty 2>/dev/null; then :; else clone_dir=""; echo ""; fi
+        clone_dir="${clone_dir:-$DOTFILES_DEFAULT_CLONE_DIR}"
+        clone_dir="${clone_dir/#\~/$HOME}"
+
+        if is_valid_repo_dir "$clone_dir"; then
+            echo "✔ 目标目录已存在有效仓库: $clone_dir"
+            INSTALL_MODE="local"
+            DOTFILES_DIR="$clone_dir"
+            mkdir -p "$DOTFILES_STATE_DIR"
+            printf '%s\n' "$clone_dir" > "$DOTFILES_REPO_FILE"
+        elif [[ -e "$clone_dir" ]] && [[ -n "$(ls -A "$clone_dir" 2>/dev/null || true)" ]]; then
+            echo "⚠ 目标目录非空且不是 dotfiles 仓库 ($clone_dir)，将回退为远程在线模式。"
+            ensure_cmd curl || true
+        else
+            mkdir -p "$(dirname "$clone_dir")"
+            echo "▶ 正在 clone 仓库到 $clone_dir ..."
+            if GIT_TERMINAL_PROMPT=0 git clone "$clone_url" "$clone_dir"; then
+                INSTALL_MODE="local"
+                DOTFILES_DIR="$clone_dir"
+                mkdir -p "$DOTFILES_STATE_DIR"
+                printf '%s\n' "$clone_dir" > "$DOTFILES_REPO_FILE"
+                echo "✔ 仓库 clone 成功，后续配置将直接使用本地文件: $DOTFILES_DIR"
+            else
+                if [[ "$clone_url" != "$GH_REPO_URL" && "$repo_choice" == "1" ]]; then
+                    echo "⚠ 通过代理 clone 失败，尝试直连 GitHub..."
+                    if GIT_TERMINAL_PROMPT=0 git clone "$GH_REPO_URL" "$clone_dir"; then
+                        INSTALL_MODE="local"
+                        DOTFILES_DIR="$clone_dir"
+                        mkdir -p "$DOTFILES_STATE_DIR"
+                        printf '%s\n' "$clone_dir" > "$DOTFILES_REPO_FILE"
+                        echo "✔ 仓库 clone 成功: $DOTFILES_DIR"
+                        return 0
+                    fi
+                fi
+                echo "⚠ git clone 失败，自动回退为远程在线模式。"
+                ensure_cmd curl || true
+            fi
+        fi
+    else
+        ensure_cmd curl || true
+        echo "✔ 已选择保持远程在线模式。"
+    fi
+}
+
 ###
-# GitHub 资源加速节点配置 (用于下载 Fisher、字体、Oh-My-Bash、Starship 等非 apt 托管资源)
+# GitHub 资源加速节点配置
+# 说明：新机器可能尚未接入虚拟组网，绝不强制使用内网节点 https://github.eallion.com/
 ###
 GH_PROXY=""
 
@@ -514,7 +764,6 @@ select_github_proxy() {
     if [[ "$GH_PROXY_CONFIGURED" == true ]]; then
         return 0
     fi
-    # 如果已由环境变量显式指定，直接使用
     if [[ -n "$DOTFILES_GH_PROXY" ]]; then
         local env_proxy="${DOTFILES_GH_PROXY%/}"
         if [[ ! "$env_proxy" =~ ^https?:// ]]; then
@@ -522,44 +771,58 @@ select_github_proxy() {
         fi
         GH_PROXY="${env_proxy}/"
         GH_PROXY_CONFIGURED=true
-        echo "✔ 使用环境变量指定的 GitHub 加速节点: $GH_PROXY"
+        echo "✔ 使用指定的 GitHub 加速节点: $GH_PROXY"
         return 0
     fi
 
+    ensure_cmd curl || true
     echo "------------------------------"
-    echo "=== GitHub 资源加速节点配置 ==="
-    echo "部分工具 (Fisher、字体、Oh My Bash、ufw-docker 等) 托管于 GitHub。"
-    echo "▶ 正在检测当前环境直连 GitHub 连通性..."
+    echo "=== GitHub 资源加速代理配置 ==="
+    echo "部分资源 (字体、Starship、Oh My Bash、Fisher、ufw-docker 等) 托管于 GitHub。"
+    echo "提示: 若当前为尚未加入虚拟组网的新机器，请勿选择内网代理 github.eallion.com。"
 
-    if curl -fsSL --connect-timeout 1 -m 2 "https://raw.githubusercontent.com" >/dev/null 2>&1; then
-        echo "ℹ 当前网络直连 GitHub 正常。"
-    else
-        echo "⚠ 当前网络直连 GitHub 受限或超时，建议使用加速节点。"
+    if command -v curl &>/dev/null; then
+        echo "▶ 正在检测当前环境直连 GitHub 连通性..."
+        if curl -fsSL --connect-timeout 2 -m 3 "https://raw.githubusercontent.com" >/dev/null 2>&1; then
+            echo "ℹ 当前网络直连 GitHub 正常。"
+        else
+            echo "⚠ 当前网络直连 GitHub 受限或超时，可根据网络环境决定是否启用公网代理。"
+        fi
     fi
 
-    local default_proxy_choice="7"
+    local use_gh_proxy="N"
+    printf "是否使用 GitHub 加速代理? (y/N) "
+    if read use_gh_proxy < /dev/tty 2>/dev/null; then :; else use_gh_proxy="N"; echo ""; fi
 
-    echo "▶ 请选择 GitHub 资源加速节点："
-    echo "   1) https://github.eallion.com/"
-    echo "   2) https://axisnow.gh-proxy.org/ (推荐加速)"
+    if [[ ! "$use_gh_proxy" =~ ^[Yy]$ ]]; then
+        GH_PROXY=""
+        GH_PROXY_CONFIGURED=true
+        echo "✔ 已选择直连 GitHub (不使用加速代理)"
+        echo "------------------------------"
+        return 0
+    fi
+
+    echo "▶ 请选择 GitHub 加速节点："
+    echo "   1) https://axisnow.gh-proxy.org/ (公网推荐，默认)"
+    echo "   2) https://github.eallion.com/     (内网代理，仅已接入虚拟组网环境可用)"
     echo "   3) https://ghproxy.net/"
     echo "   4) https://github.akams.cn/"
     echo "   5) https://mirror.ghproxy.com/"
     echo "   6) https://gh-proxy.com/"
-    echo "   7) 不使用加速 (直连 GitHub，默认)"
+    echo "   7) 取消 / 直连 GitHub"
     echo "   8) 自定义加速链接"
-    printf "请输入序号 (1-8，默认 %s 直连): " "$default_proxy_choice"
+    printf "请输入序号 (1-8，默认 1): "
 
-    local proxy_choice="$default_proxy_choice"
-    if read proxy_choice < /dev/tty 2>/dev/null; then :; else proxy_choice="$default_proxy_choice"; echo ""; fi
-    [[ -z "$proxy_choice" ]] && proxy_choice="$default_proxy_choice"
+    local proxy_choice="1"
+    if read proxy_choice < /dev/tty 2>/dev/null; then :; else proxy_choice="1"; echo ""; fi
+    [[ -z "$proxy_choice" ]] && proxy_choice="1"
 
     case "$proxy_choice" in
         1)
-            GH_PROXY="https://github.eallion.com/"
+            GH_PROXY="https://axisnow.gh-proxy.org/"
             ;;
         2)
-            GH_PROXY="https://axisnow.gh-proxy.org/"
+            GH_PROXY="https://github.eallion.com/"
             ;;
         3)
             GH_PROXY="https://ghproxy.net/"
@@ -577,7 +840,7 @@ select_github_proxy() {
             GH_PROXY=""
             ;;
         8)
-            printf "请输入自定义加速前缀 (例如 https://github.eallion.com/ 或 https://axisnow.gh-proxy.org/): "
+            printf "请输入自定义加速前缀 (例如 https://axisnow.gh-proxy.org/ 或 https://github.eallion.com/): "
             local custom_proxy=""
             if read custom_proxy < /dev/tty 2>/dev/null; then :; else custom_proxy=""; echo ""; fi
             custom_proxy=$(echo "$custom_proxy" | tr -d '[:space:]')
@@ -588,15 +851,22 @@ select_github_proxy() {
                 fi
                 GH_PROXY="${custom_proxy}/"
             else
-                echo "⚠ 输入为空，不使用加速 (直连 GitHub)。"
+                echo "⚠ 输入为空，改为直连 GitHub。"
                 GH_PROXY=""
             fi
             ;;
         *)
-            echo "⚠ 无效输入，默认不使用加速 (直连 GitHub)。"
+            echo "⚠ 无效输入，默认直连 GitHub。"
             GH_PROXY=""
             ;;
     esac
+
+    if [[ -n "$GH_PROXY" ]] && command -v curl &>/dev/null; then
+        if ! curl -fsSL --connect-timeout 2 -m 3 "${GH_PROXY}https://raw.githubusercontent.com/eallion/dotfiles/main/.aliases" >/dev/null 2>&1; then
+            echo "⚠ 警告: 所选代理 (${GH_PROXY}) 当前无法连通（内网代理需先接入虚拟组网），已回退为直连 GitHub。"
+            GH_PROXY=""
+        fi
+    fi
 
     GH_PROXY_CONFIGURED=true
     if [[ -n "$GH_PROXY" ]]; then
@@ -626,6 +896,50 @@ apply_gh_proxy() {
     fi
 }
 
+resolve_github_release_asset() {
+    local repo="$1"
+    local asset_regex="$2"
+    local use_proxy="${3:-true}"
+    ensure_cmd curl || return 1
+
+    local latest_url="https://github.com/${repo}/releases/latest"
+    local req_latest="$latest_url"
+    if [[ "$use_proxy" == true && -n "$GH_PROXY" ]]; then
+        req_latest=$(apply_gh_proxy "$latest_url")
+    fi
+
+    local eff_url tag expanded_url asset_path=""
+    eff_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' --connect-timeout 5 -m 10 "$req_latest" 2>/dev/null || true)
+    if [[ "$eff_url" == *"/releases/tag/"* ]]; then
+        tag="${eff_url##*/releases/tag/}"
+        tag="${tag%%[\?#]*}"
+        expanded_url="https://github.com/${repo}/releases/expanded_assets/${tag}"
+        if [[ "$use_proxy" == true && -n "$GH_PROXY" ]]; then
+            expanded_url=$(apply_gh_proxy "$expanded_url")
+        fi
+        asset_path=$(curl -fsSL --connect-timeout 5 -m 10 "$expanded_url" 2>/dev/null | \
+            grep -oE "/${repo}/releases/download/[^\"]+" | \
+            grep -E "$asset_regex" | head -n1 || true)
+    fi
+
+    if [[ -n "$asset_path" ]]; then
+        echo "https://github.com${asset_path}"
+        return 0
+    fi
+
+    # 回退使用 GitHub API 解析最新 Release 资产链接
+    local api_url="https://api.github.com/repos/${repo}/releases/latest"
+    local dl_url=""
+    dl_url=$(curl -fsSL --connect-timeout 5 -m 10 "$api_url" 2>/dev/null | \
+        grep -oE "https://github\.com/${repo}/releases/download/[^\"]+" | \
+        grep -E "$asset_regex" | head -n1 || true)
+
+    if [[ -n "$dl_url" ]]; then
+        echo "$dl_url"
+        return 0
+    fi
+    return 1
+}
 
 ###
 # 辅助函数：获取配置文件
@@ -634,9 +948,8 @@ get_config_file() {
     local file_path="$1"
     local dest_file="$2"
     mkdir -p "$(dirname "$dest_file")"
-    
+
     if [[ "$INSTALL_MODE" == "local" ]]; then
-        # 本地模式：从本地仓库复制
         if [[ -f "$DOTFILES_DIR/$file_path" ]]; then
             cp "$DOTFILES_DIR/$file_path" "$dest_file"
             return 0
@@ -645,8 +958,8 @@ get_config_file() {
             return 1
         fi
     else
-        # 在线模式：按需解析在线源后原子替换，防止网络中断损毁原文件
         ensure_online_raw_base
+        ensure_cmd curl || return 1
         local temp_dest
         temp_dest=$(mktemp)
         TEMP_FILES+=("$temp_dest")
@@ -658,10 +971,11 @@ get_config_file() {
         else
             echo "⚠ 从主要源 ($primary_url) 下载失败，尝试备用镜像源..."
             local gh_raw_url
-            gh_raw_url=$(apply_gh_proxy "https://raw.githubusercontent.com/eallion/dotfiles/main/$file_path")
+            gh_raw_url=$(apply_gh_proxy "${GH_MAIN_RAW}/$file_path")
             local fallback_candidates=(
                 "$gh_raw_url"
-                "https://cnb.cool/eallion/dotfiles/-/git/raw/main/$file_path"
+                "${GH_MAIN_RAW}/$file_path"
+                "${CNB_MAIN_RAW}/$file_path"
             )
             for fb_url in "${fallback_candidates[@]}"; do
                 if [[ "$fb_url" != "$primary_url" ]]; then
@@ -709,7 +1023,7 @@ select_tools() {
     echo "▶ $title (↑/↓移动，空格选择/取消，回车确认):" >&2
     
     # 隐藏光标
-    tput civis >&2 || true
+    if command -v tput &>/dev/null; then tput civis >&2 2>/dev/null || true; fi
 
     # 打印空行撑开菜单区域，防止回退覆盖其他内容
     for ((i=0; i<${#options[@]}; i++)); do
@@ -785,7 +1099,7 @@ select_tools() {
 
     # 循环结束，光标移动到选项下方恢复正常输出
     echo -en "\033[${#options[@]}B\r" >&2
-    tput cnorm >&2 || true
+    if command -v tput &>/dev/null; then tput cnorm >&2 2>/dev/null || true; fi
     
     local results=()
     for ((i=0; i<${#options[@]}; i++)); do
@@ -808,76 +1122,6 @@ select_tools() {
         fi
     else
         echo "${results[*]}"
-    fi
-}
-
-###
-# 辅助函数：安装 CLI 工具
-###
-install_cli_tools() {
-    local title="$1"
-    shift
-    local tools=("$@")
-    
-    local selected_cli
-    selected_cli=$(select_tools "$title" "${tools[@]}")
-    
-    if [[ "$selected_cli" == *"SKIP"* ]] || [[ -z "$selected_cli" ]]; then
-        echo "⏭ 跳过现代 CLI 工具安装。"
-        return 0
-    fi
-    
-    local tools_to_install=()
-    if [[ "$selected_cli" == *"ALL"* ]]; then
-        for tool in "${tools[@]}"; do
-            if [[ "$tool" != "ALL"* && "$tool" != "SKIP"* ]]; then
-                tools_to_install+=("$tool")
-            fi
-        done
-    else
-        for tool in $selected_cli; do
-            if [[ "$tool" != "ALL"* && "$tool" != "SKIP"* ]]; then
-                tools_to_install+=("$tool")
-            fi
-        done
-    fi
-    
-    if [[ ${#tools_to_install[@]} -eq 0 ]]; then
-        echo "⏭ 没有选择任何工具，跳过安装。"
-        return 0
-    fi
-
-    local final_tools=()
-    local skipped_tools=()
-    for tool in "${tools_to_install[@]}"; do
-        if is_installed "$tool"; then
-            skipped_tools+=("$tool")
-        else
-            final_tools+=("$tool")
-        fi
-    done
-
-    if [[ ${#skipped_tools[@]} -gt 0 ]]; then
-        echo "⏭ 已安装，跳过: ${skipped_tools[*]}"
-    fi
-
-    if [[ ${#final_tools[@]} -eq 0 ]]; then
-        echo "✔ 所有选中的工具均已安装。"
-        return 0
-    fi
-
-    echo "▶ 正在安装选中的 CLI 工具: ${final_tools[*]}"
-    ensure_apt_updated
-    $SUDO apt-get install -y "${final_tools[@]}" || echo "⚠ 部分工具安装失败，脚本将继续。"
-    
-    if [[ " ${final_tools[*]} " =~ " bat " ]] && command -v batcat &> /dev/null; then
-        mkdir -p "$HOME/.local/bin"
-        ln -sf "$(command -v batcat)" "$HOME/.local/bin/bat"
-        echo "✔ 已创建 ~/.local/bin/bat -> $(command -v batcat)"
-    fi
-    
-    if [[ " ${final_tools[*]} " =~ " fd-find " ]] && command -v fdfind &> /dev/null && ! command -v fd &> /dev/null; then
-        $SUDO ln -sf "$(command -v fdfind)" /usr/local/bin/fd
     fi
 }
 
@@ -1066,7 +1310,7 @@ if [[ "$IS_DEBIAN_LIKE" == false ]]; then
 fi
 
 ###
-# 第一步：用户检查与处理（Root / 普通用户 sudo 处理）
+# 第一步：用户检查与处理（Root 新建/切换普通用户、sudo 免密与继续运行选择）
 ###
 init_user_context() {
     CURRENT_USER=$(whoami)
@@ -1074,6 +1318,268 @@ init_user_context() {
     if [[ "$TARGET_USER" == "root" && -n "$SUDO_USER" ]]; then
         TARGET_USER="$SUDO_USER"
     fi
+}
+
+ensure_sudo_installed() {
+    if command -v sudo &>/dev/null; then
+        return 0
+    fi
+    if [[ "$EUID" -eq 0 ]]; then
+        echo "▶ 系统尚未安装 sudo，正在自动安装..."
+        ensure_apt_updated && apt-get install -y sudo
+        command -v sudo &>/dev/null && { echo "✔ sudo 安装成功。"; return 0; }
+        echo "❌ sudo 安装失败，请检查网络或软件源。"
+        return 1
+    fi
+    return 1
+}
+
+ensure_sudo_ready() {
+    if [[ "$EUID" -eq 0 ]]; then
+        SUDO=""
+        SUDO_VERIFIED=true
+        return 0
+    fi
+    if [[ "$SUDO_VERIFIED" == true ]]; then
+        return 0
+    fi
+
+    SUDO="sudo"
+    if ! command -v sudo &>/dev/null; then
+        echo "❌ 未检测到 sudo 命令。"
+        printf "是否尝试通过 su 切换到 root 自动安装 sudo? (y/N) "
+        local install_sudo="N"
+        if read install_sudo < /dev/tty 2>/dev/null; then :; else install_sudo="N"; echo ""; fi
+        if [[ "$install_sudo" =~ ^[Yy]$ ]]; then
+            echo "▶ 请输入 root 密码以安装 sudo："
+            if su - root -c "apt-get update && apt-get install -y sudo" < /dev/tty; then
+                if ! command -v sudo &>/dev/null; then
+                    echo "❌ sudo 安装失败。"
+                    return 1
+                fi
+            else
+                echo "❌ sudo 安装失败（root 密码错误或网络异常）。"
+                return 1
+            fi
+        else
+            echo "请先安装 sudo 或以 root 用户运行。"
+            return 1
+        fi
+    fi
+
+    if $SUDO -n true 2>/dev/null; then
+        SUDO_VERIFIED=true
+        return 0
+    fi
+
+    init_user_context
+    echo "▶ 需要管理员权限（如有提示请输入用户 $CURRENT_USER 的密码）："
+    if $SUDO -v; then
+        SUDO_VERIFIED=true
+        return 0
+    fi
+
+    echo "❌ 当前用户 $CURRENT_USER 尚无 sudo 权限。"
+    printf "是否通过 su 切换到 root 自动授予 sudo 权限 (需输入 root 密码)? (y/N) "
+    local auto_sudo="N"
+    if read auto_sudo < /dev/tty 2>/dev/null; then :; else auto_sudo="N"; echo ""; fi
+
+    if [[ "$auto_sudo" =~ ^[Yy]$ ]]; then
+        local safe_u="${CURRENT_USER//./_}"
+        local grant_nopass="N"
+        printf "是否为用户 %s 同时配置 sudo 免密 (NOPASSWD)? (y/N) " "$CURRENT_USER"
+        if read grant_nopass < /dev/tty 2>/dev/null; then :; else grant_nopass="N"; echo ""; fi
+
+        local su_script="usermod -aG sudo '$CURRENT_USER' 2>/dev/null || true"
+        if [[ "$grant_nopass" =~ ^[Yy]$ ]]; then
+            su_script="$su_script; mkdir -p /etc/sudoers.d && echo '$CURRENT_USER ALL=(ALL:ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-$safe_u && chmod 440 /etc/sudoers.d/90-$safe_u"
+        fi
+        if su - root -c "$su_script" < /dev/tty; then
+            if $SUDO -n true 2>/dev/null || $SUDO -v < /dev/tty 2>/dev/null; then
+                SUDO_VERIFIED=true
+                echo "✔ sudo 权限配置完成。"
+                return 0
+            fi
+            echo "⚠ 用户组变更已写入，但需注销并重新登录当前会话后生效。"
+            exit 0
+        else
+            echo "❌ 自动配置失败。"
+            return 1
+        fi
+    fi
+    return 1
+}
+
+configure_target_user_sudo_and_ssh() {
+    local target_u="$1"
+    local is_new_user="${2:-false}"
+    local u_grp u_home
+    u_grp=$(id -gn "$target_u" 2>/dev/null || echo "$target_u")
+    u_home=$(getent passwd "$target_u" 2>/dev/null | awk -F: '{print $6}')
+    [[ -z "$u_home" ]] && u_home="/home/$target_u"
+
+    if [[ ! -d "$u_home" ]]; then
+        mkdir -p "$u_home"
+        cp -rn /etc/skel/. "$u_home/" 2>/dev/null || true
+        chown -R "$target_u:$u_grp" "$u_home"
+    fi
+
+    local in_sudo_grp=false
+    if id -nG "$target_u" 2>/dev/null | grep -qw "sudo"; then
+        in_sudo_grp=true
+        echo "✔ 用户 $target_u 已在 sudo 用户组中。"
+    else
+        local add_sudo_grp="Y"
+        printf "是否将用户 %s 加入 sudo 用户组? (Y/n) " "$target_u"
+        if read add_sudo_grp < /dev/tty 2>/dev/null; then :; else add_sudo_grp="Y"; echo ""; fi
+        [[ -z "$add_sudo_grp" ]] && add_sudo_grp="Y"
+        if [[ "$add_sudo_grp" =~ ^[Yy]$ ]]; then
+            ensure_sudo_installed || return 1
+            usermod -aG sudo "$target_u"
+            if getent group adm &>/dev/null; then
+                usermod -aG adm "$target_u" 2>/dev/null || true
+            fi
+            in_sudo_grp=true
+            echo "✔ 已将用户 $target_u 加入 sudo 组。"
+        else
+            echo "⏭ 未将用户 $target_u 加入 sudo 组。"
+        fi
+    fi
+
+    local has_nopasswd=false
+    if command -v sudo &>/dev/null && su - "$target_u" -c 'sudo -n true' >/dev/null 2>&1; then
+        has_nopasswd=true
+        echo "✔ 用户 $target_u 已具备 sudo 免密码权限。"
+    else
+        local add_nopasswd="N"
+        printf "是否为用户 %s 配置 sudo 免密码权限 (NOPASSWD)? (y/N) " "$target_u"
+        if read add_nopasswd < /dev/tty 2>/dev/null; then :; else add_nopasswd="N"; echo ""; fi
+        if [[ "$add_nopasswd" =~ ^[Yy]$ ]]; then
+            ensure_sudo_installed || return 1
+            mkdir -p /etc/sudoers.d
+            local safe_u="${target_u//./_}"
+            echo "$target_u ALL=(ALL:ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-$safe_u"
+            chmod 440 "/etc/sudoers.d/90-$safe_u"
+            if command -v visudo &>/dev/null && ! visudo -c -f "/etc/sudoers.d/90-$safe_u" >/dev/null 2>&1; then
+                echo "⚠ sudoers 语法校验失败，已自动移除该规则以防损坏系统 sudo。"
+                rm -f "/etc/sudoers.d/90-$safe_u"
+            else
+                has_nopasswd=true
+                echo "✔ 已为用户 $target_u 配置 sudo 免密权限并通过 visudo 校验。"
+            fi
+        else
+            echo "⏭ 跳过配置 sudo 免密权限。"
+        fi
+    fi
+
+    if [[ "$is_new_user" == true && "$USER_HAS_PASSWD" != true && "$has_nopasswd" != true ]]; then
+        echo "⚠ 提示: 用户 $target_u 当前既未设置登录密码，也未配置 sudo 免密，后续执行管理操作前请先为其设置密码 (passwd $target_u)。"
+    fi
+
+    if [[ -f "/root/.ssh/authorized_keys" && -s "/root/.ssh/authorized_keys" ]]; then
+        printf "检测到 root 存在 SSH 授权公钥，是否追加同步至用户 %s? (Y/n) " "$target_u"
+        local sync_ssh="Y"
+        if read sync_ssh < /dev/tty 2>/dev/null; then :; else sync_ssh="Y"; echo ""; fi
+        [[ -z "$sync_ssh" ]] && sync_ssh="Y"
+        if [[ "$sync_ssh" =~ ^[Yy]$ ]]; then
+            mkdir -p "$u_home/.ssh"
+            touch "$u_home/.ssh/authorized_keys"
+            while IFS= read -r key_line; do
+                [[ -z "$key_line" ]] && continue
+                if ! grep -Fxq "$key_line" "$u_home/.ssh/authorized_keys" 2>/dev/null; then
+                    echo "$key_line" >> "$u_home/.ssh/authorized_keys"
+                fi
+            done < "/root/.ssh/authorized_keys"
+            chmod 700 "$u_home/.ssh"
+            chmod 600 "$u_home/.ssh/authorized_keys"
+            chown -R "$target_u:$u_grp" "$u_home/.ssh"
+            echo "✔ 已同步 SSH 公钥至 $u_home/.ssh/authorized_keys"
+        fi
+    fi
+}
+
+handoff_to_user() {
+    local target_u="$1"
+    local u_grp u_home
+    u_grp=$(id -gn "$target_u" 2>/dev/null || echo "$target_u")
+    u_home=$(getent passwd "$target_u" 2>/dev/null | awk -F: '{print $6}')
+    [[ -z "$u_home" ]] && u_home="/home/$target_u"
+
+    if has_module "user" && [[ "$RUN_FULL" == false && "$RUN_MENU" == false && ${#MOD_SELECTED[@]} -eq 1 ]]; then
+        echo "✔ 用户 $target_u 及权限配置已完成。"
+        exit 0
+    fi
+
+    if [[ ! -x "$DOT_BIN_PATH" ]]; then
+        printf "是否先安装全局命令 dot (%s)，方便切换至 %s 后直接使用? (Y/n) " "$DOT_BIN_PATH" "$target_u"
+        local install_dot_now="Y"
+        if read install_dot_now < /dev/tty 2>/dev/null; then :; else install_dot_now="Y"; echo ""; fi
+        [[ -z "$install_dot_now" ]] && install_dot_now="Y"
+        if [[ "$install_dot_now" =~ ^[Yy]$ ]]; then
+            install_dot_binary || true
+        fi
+    fi
+
+    local continue_as_user="N"
+    printf "是否在用户 %s 下继续拉起 dot 命令? (y/N) " "$target_u"
+    if read continue_as_user < /dev/tty 2>/dev/null; then :; else continue_as_user="N"; echo ""; fi
+
+    if [[ ! "$continue_as_user" =~ ^[Yy]$ ]]; then
+        echo ""
+        echo "✔ 用户准备完成。之后可执行以下命令切换并运行："
+        echo "   su - $target_u"
+        if [[ -x "$DOT_BIN_PATH" ]]; then
+            echo "   dot"
+        else
+            echo "   curl -fsSL ${ONLINE_RAW_BASE_URL:-$GH_MAIN_RAW}/setup.sh | bash"
+        fi
+        exit 0
+    fi
+
+    echo "▶ 正在切换至用户 $target_u 并继续执行..."
+    local quoted_args=""
+    if [[ ${#RAW_ARGS[@]} -gt 0 ]]; then
+        printf -v quoted_args '%q ' "${RAW_ARGS[@]}"
+    fi
+
+    if [[ -x "$DOT_BIN_PATH" ]]; then
+        if [[ "$INSTALL_MODE" == "local" && -n "$DOTFILES_DIR" ]]; then
+            if [[ "$DOTFILES_DIR" == /root || "$DOTFILES_DIR" == /root/* ]]; then
+                local handoff_repo="$u_home/.local/share/dotfiles"
+                if [[ ! -d "$handoff_repo" ]]; then
+                    mkdir -p "$(dirname "$handoff_repo")"
+                    cp -a "$DOTFILES_DIR" "$handoff_repo"
+                    chown -R "$target_u:$u_grp" "$handoff_repo"
+                fi
+                mkdir -p "$u_home/.config/dotfiles"
+                printf '%s\n' "$handoff_repo" > "$u_home/.config/dotfiles/repo"
+                chown -R "$target_u:$u_grp" "$u_home/.config/dotfiles"
+                su - "$target_u" -c "dot --local $quoted_args"
+            else
+                su - "$target_u" -c "cd '$DOTFILES_DIR' && dot --local $quoted_args"
+            fi
+        else
+            su - "$target_u" -c "dot $quoted_args"
+        fi
+    elif [[ "$INSTALL_MODE" == "local" && -f "$SCRIPT_DIR/setup.sh" ]]; then
+        if [[ "$SCRIPT_DIR" == /root || "$SCRIPT_DIR" == /root/* ]]; then
+            local handoff_repo="$u_home/.local/share/dotfiles"
+            if [[ ! -d "$handoff_repo" ]]; then
+                mkdir -p "$(dirname "$handoff_repo")"
+                cp -a "$SCRIPT_DIR" "$handoff_repo"
+                chown -R "$target_u:$u_grp" "$handoff_repo"
+            fi
+            su - "$target_u" -c "bash '$handoff_repo/setup.sh' $quoted_args"
+        else
+            su - "$target_u" -c "bash '$SCRIPT_DIR/setup.sh' $quoted_args"
+        fi
+    else
+        local raw_base_fallback
+        raw_base_fallback="${ONLINE_RAW_BASE_URL:-$(detect_raw_candidate)}"
+        ensure_cmd curl || exit 1
+        su - "$target_u" -c "curl -fsSL '${raw_base_fallback%/}/setup.sh' | bash -s -- $quoted_args"
+    fi
+    exit 0
 }
 
 handle_root_and_sudo() {
@@ -1086,227 +1592,100 @@ handle_root_and_sudo() {
         if [[ "$allow_user_switch" == true ]]; then
             echo "------------------------------"
             echo "=== 运行身份检查 ==="
-            echo "▶ 检测到当前正在以 root 用户运行脚本。"
-            echo "为了系统安全和配置文件权限正确，建议为 dotfiles 创建或指定一个具备 sudo 免密权限的普通用户。"
-            echo "请选择运行模式："
-            echo "   1) 创建或切换到普通用户 (推荐，完整配置用户环境与 sudo 免密)"
-            echo "   2) 直接以 root 用户身份继续运行"
-            printf "请输入序号 (1-2，默认 1): "
+            echo "▶ 检测到当前正在以 root 用户运行。"
+            echo "为了系统安全及配置文件归属清晰，推荐以普通用户运行（也可继续以 root 运行）："
+            echo "   1) 创建新用户（可选设置密码、sudo 与免密权限）"
+            echo "   2) 切换到已有普通用户（可选补全 sudo 与免密权限）"
+            echo "   3) 继续以 root 用户身份运行"
+            printf "请输入序号 (1-3，默认 1): "
 
             local root_mode_choice="1"
             if read root_mode_choice < /dev/tty 2>/dev/null; then :; else root_mode_choice="1"; echo ""; fi
             [[ -z "$root_mode_choice" ]] && root_mode_choice="1"
 
-            if [[ "$root_mode_choice" == "1" ]]; then
-                printf "请输入普通用户名: "
-                read USERNAME < /dev/tty
-                USERNAME=$(echo "$USERNAME" | tr -d '[:space:]')
-                if [[ -z "$USERNAME" ]]; then
-                    echo "❌ 用户名不能为空，退出脚本。"
-                    exit 1
-                fi
-                if ! [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
-                    echo "❌ 用户名格式不合法（必须以小写字母或下划线开头，仅包含小写字母、数字、下划线或破折号）。"
-                    exit 1
-                fi
-
-                # 确保 sudo 命令已就绪
-                if ! command -v sudo &>/dev/null; then
-                    echo "▶ 系统尚未安装 sudo，正在自动安装..."
-                    ensure_apt_updated && apt-get install -y sudo
-                    if ! command -v sudo &>/dev/null; then
-                        echo "❌ sudo 安装失败，请检查网络或包源后重试。"
+            case "$root_mode_choice" in
+                1)
+                    printf "请输入要创建的普通用户名: "
+                    read USERNAME < /dev/tty
+                    USERNAME=$(echo "$USERNAME" | tr -d '[:space:]')
+                    if [[ -z "$USERNAME" ]]; then
+                        echo "❌ 用户名不能为空，退出脚本。"
                         exit 1
                     fi
-                    echo "✔ sudo 安装成功。"
-                fi
-
-                # 检查用户是否存在，若不存在则创建
-                local set_passwd="N"
-                if id "$USERNAME" &>/dev/null 2>&1; then
-                    echo "✔ 用户 $USERNAME 已存在，将切换到该用户"
-                else
-                    echo "▶ 用户 $USERNAME 不存在，正在创建用户及家目录..."
-                    useradd -m -s /bin/bash "$USERNAME"
-                    echo "✔ 用户 $USERNAME 创建成功"
-
-                    printf "是否为用户 $USERNAME 设置登录密码? (y/N) "
-                    if read set_passwd < /dev/tty 2>/dev/null; then :; else set_passwd="N"; echo ""; fi
-                    if [[ "$set_passwd" =~ ^[Yy]$ ]]; then
-                        passwd "$USERNAME" < /dev/tty || echo "⚠ 密码设置未完成，后续可通过 passwd $USERNAME 进行修改。"
-                    else
-                        echo "ℹ 未设置密码，该用户可通过 sudo 免密提权或 SSH 密钥登录。"
-                    fi
-                fi
-
-                # 将用户加入 sudo 及 adm 用户组
-                usermod -aG sudo "$USERNAME" 2>/dev/null || true
-                if getent group adm &>/dev/null; then
-                    usermod -aG adm "$USERNAME" 2>/dev/null || true
-                fi
-
-                # 配置 sudoers 免密权限
-                printf "是否为用户 %s 配置 sudo 免密码权限 (NOPASSWD)? (Y/n) " "$USERNAME"
-                local config_new_user_nopasswd="Y"
-                if read config_new_user_nopasswd < /dev/tty 2>/dev/null; then :; else config_new_user_nopasswd="Y"; echo ""; fi
-                [[ -z "$config_new_user_nopasswd" ]] && config_new_user_nopasswd="Y"
-                if [[ "$config_new_user_nopasswd" =~ ^[Yy]$ ]]; then
-                    echo "▶ 正在为 $USERNAME 配置 sudo 免密权限 (NOPASSWD)..."
-                    mkdir -p /etc/sudoers.d
-                    local safe_sudo_user="${USERNAME//./_}"
-                    echo "$USERNAME ALL=(ALL:ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-$safe_sudo_user"
-                    chmod 440 "/etc/sudoers.d/90-$safe_sudo_user"
-                    if command -v visudo &>/dev/null && ! visudo -c -f "/etc/sudoers.d/90-$safe_sudo_user" >/dev/null 2>&1; then
-                        echo "⚠ sudoers 语法校验失败，已自动回滚以避免损坏系统提权机制。"
-                        rm -f "/etc/sudoers.d/90-$safe_sudo_user"
+                    if ! [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*$ ]] || [[ "$USERNAME" == "root" ]]; then
+                        echo "❌ 用户名格式不合法（须以小写字母或下划线开头，且不能为 root）。"
                         exit 1
                     fi
-                    echo "✔ sudo 免密权限配置完成并通过语法校验"
-                else
-                    echo "⏭ 跳过 $USERNAME 的 sudo 免密权限配置。"
-                    if [[ ! "$set_passwd" =~ ^[Yy]$ ]]; then
-                        echo "⚠ 提示：用户 $USERNAME 尚未设置密码且未配置免密，后续如需管理权限请及时通过 root 执行 passwd $USERNAME 设置密码。"
-                    fi
-                fi
 
-                # 如果 root 用户已有 SSH 公钥，询问是否同步至新用户，防止后续禁用 root 登录时失联
-                if [[ -f "/root/.ssh/authorized_keys" && -s "/root/.ssh/authorized_keys" ]]; then
-                    printf "检测到 root 用户存在 SSH 公钥配置，是否同步至 $USERNAME (强烈建议，防止后续禁用 root 导致 SSH 无法登录)? (Y/n) "
-                    local sync_ssh="Y"
-                    if read sync_ssh < /dev/tty 2>/dev/null; then :; else sync_ssh="Y"; echo ""; fi
-                    [[ -z "$sync_ssh" ]] && sync_ssh="Y"
-                    if [[ "$sync_ssh" =~ ^[Yy]$ ]]; then
-                        mkdir -p "/home/$USERNAME/.ssh"
-                        cp -f /root/.ssh/authorized_keys "/home/$USERNAME/.ssh/authorized_keys"
-                        chmod 700 "/home/$USERNAME/.ssh"
-                        chmod 600 "/home/$USERNAME/.ssh/authorized_keys"
-                        echo "✔ 已成功同步 SSH 授权公钥至 /home/$USERNAME/.ssh/authorized_keys"
-                    fi
-                fi
-
-                chown -R "$USERNAME:$USERNAME" "/home/$USERNAME"
-
-                if has_module "user" && [[ "$RUN_FULL" == false && ${#MOD_SELECTED[@]} -eq 1 ]]; then
-                    echo "✔ 用户 $USERNAME 及 sudo 配置已完成。"
-                    exit 0
-                fi
-
-                echo "▶ 正在切换到用户 $USERNAME 继续执行安装流程..."
-                local script_path="${BASH_SOURCE[0]}"
-                local quoted_args=""
-                if [[ ${#RAW_ARGS[@]} -gt 0 ]]; then
-                    printf -v quoted_args '%q ' "${RAW_ARGS[@]}"
-                fi
-                if [[ -f "$script_path" ]]; then
-                    local script_repo_dir
-                    script_repo_dir="$( cd "$( dirname "$script_path" )" 2>/dev/null && pwd )"
-                    if [[ "$script_repo_dir" == /root/* ]]; then
-                        chmod a+x /root 2>/dev/null || true
-                    fi
-                    chown -R "$USERNAME:$USERNAME" "$script_repo_dir" 2>/dev/null || true
-                    su - "$USERNAME" -c "bash '$script_path' $quoted_args"
-                else
-                    if [[ -n "$ONLINE_RAW_BASE_URL" ]]; then
-                        su - "$USERNAME" -c "curl -fsSL '$ONLINE_RAW_BASE_URL/setup.sh' | bash -s -- $quoted_args"
+                    USER_HAS_PASSWD=false
+                    if id "$USERNAME" &>/dev/null 2>&1; then
+                        echo "ℹ 用户 $USERNAME 已存在，将改为检查并切换至该用户。"
+                        configure_target_user_sudo_and_ssh "$USERNAME" false
                     else
-                        local raw_base_fallback
-                        raw_base_fallback=$(detect_raw_candidate)
-                        su - "$USERNAME" -c "curl -fsSL '${raw_base_fallback%/}/setup.sh' | bash -s -- $quoted_args"
+                        echo "▶ 正在创建用户 $USERNAME 及家目录..."
+                        useradd -m -s /bin/bash "$USERNAME"
+                        echo "✔ 用户 $USERNAME 创建成功。"
+
+                        local set_passwd="N"
+                        printf "是否为用户 %s 设置登录密码? (y/N) " "$USERNAME"
+                        if read set_passwd < /dev/tty 2>/dev/null; then :; else set_passwd="N"; echo ""; fi
+                        if [[ "$set_passwd" =~ ^[Yy]$ ]]; then
+                            if passwd "$USERNAME" < /dev/tty; then
+                                USER_HAS_PASSWD=true
+                            else
+                                echo "⚠ 密码设置未完成，后续可通过 passwd $USERNAME 设置。"
+                            fi
+                        else
+                            echo "ℹ 未设置密码，该用户可通过 SSH 密钥或 sudo 免密使用。"
+                        fi
+                        configure_target_user_sudo_and_ssh "$USERNAME" true
                     fi
-                fi
-                exit 0
-            fi
-            echo "▶ 已选择直接以 root 用户继续运行。"
+
+                    handoff_to_user "$USERNAME"
+                    ;;
+                2)
+                    local existing_users
+                    existing_users=$(awk -F: '$3 >= 1000 && $3 < 65534 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd 2>/dev/null || true)
+                    if [[ -n "$existing_users" ]]; then
+                        echo "当前系统检测到的普通用户:"
+                        echo "$existing_users" | sed 's/^/   • /'
+                    else
+                        echo "ℹ 当前系统未检测到现存 UID>=1000 的普通用户。"
+                    fi
+
+                    printf "请输入要切换的已有用户名: "
+                    read USERNAME < /dev/tty
+                    USERNAME=$(echo "$USERNAME" | tr -d '[:space:]')
+                    if [[ -z "$USERNAME" || "$USERNAME" == "root" ]] || ! id "$USERNAME" &>/dev/null 2>&1; then
+                        echo "❌ 用户 '$USERNAME' 不存在或不允许切换，已退出。"
+                        exit 1
+                    fi
+
+                    USER_HAS_PASSWD=true
+                    configure_target_user_sudo_and_ssh "$USERNAME" false
+                    handoff_to_user "$USERNAME"
+                    ;;
+                3)
+                    echo "▶ 已选择继续以 root 用户运行。"
+                    ;;
+                *)
+                    echo "⚠ 无效输入，默认继续以 root 用户运行。"
+                    ;;
+            esac
         else
             echo "▶ 当前为 root 用户，将直接执行所需系统命令。"
         fi
         SUDO=""
+        SUDO_VERIFIED=true
         return 0
     fi
 
-    if [[ "$needs_sudo" != true ]]; then
-        SUDO=""
-        return 0
-    fi
-
-    echo "▶ 检测到当前为普通用户。安装命令将使用 sudo 运行。"
-    SUDO="sudo"
-
-    if ! command -v sudo &> /dev/null; then
-        echo "❌ 未检测到 sudo 命令。"
-        echo "你需要安装 sudo 才能继续。"
-        printf "是否尝试使用 su 切换到 root 自动安装 sudo？(y/N) "
-        local install_sudo="N"
-        if read install_sudo < /dev/tty; then :; else install_sudo="N"; echo ""; fi
-        if [[ "$install_sudo" =~ ^[Yy]$ ]]; then
-            echo "请输入 root 密码以继续："
-            su -c "apt-get update && apt-get install -y sudo"
-            if ! command -v sudo &> /dev/null; then
-                echo "❌ sudo 安装失败。请手动解决或以 root 运行。"
-                exit 1
-            fi
-        else
-            echo "请手动安装 sudo (apt install sudo) 或以 root 运行此脚本。"
-            exit 1
-        fi
-    fi
-
-    if $SUDO -k && $SUDO -n true 2>/dev/null; then
-        echo "✔ 当前用户 $CURRENT_USER 已具备 sudo 免密码权限，跳过免密配置。"
+    if [[ "$needs_sudo" == true ]]; then
+        ensure_sudo_ready || exit 1
+        echo "------------------------------"
     else
-        echo "ℹ 当前用户尚未配置永久 sudo 免密码。"
-        echo "▶ 正在验证 sudo 权限（若有提示请输入用户 $CURRENT_USER 的密码）："
-        if $SUDO -v; then
-            echo "✔ sudo 权限验证成功。"
-            local config_nopasswd="Y"
-            printf "是否为当前用户 %s 配置 sudo 免密码 (NOPASSWD)? (Y/n) " "$CURRENT_USER"
-            if read config_nopasswd < /dev/tty; then :; else config_nopasswd="Y"; echo ""; fi
-            [[ -z "$config_nopasswd" ]] && config_nopasswd="Y"
-            if [[ "$config_nopasswd" =~ ^[Yy]$ ]]; then
-                echo "▶ 正在为当前用户配置 sudo 免密码 (NOPASSWD)..."
-                local safe_current_user="${CURRENT_USER//./_}"
-                if echo "$CURRENT_USER ALL=(ALL:ALL) NOPASSWD:ALL" | $SUDO tee /etc/sudoers.d/90-"$safe_current_user" > /dev/null; then
-                    $SUDO chmod 440 /etc/sudoers.d/90-"$safe_current_user"
-                    if command -v visudo &>/dev/null && ! $SUDO visudo -c -f /etc/sudoers.d/90-"$safe_current_user" > /dev/null 2>&1; then
-                        echo "⚠ sudoers 语法校验失败，已自动回滚以避免 sudo 损坏。"
-                        $SUDO rm -f /etc/sudoers.d/90-"$safe_current_user"
-                    else
-                        echo "✔ sudo 免密码配置成功！后续安装步骤将自动免密执行。"
-                    fi
-                else
-                    echo "⚠ 写入 sudoers 失败，后续步骤可能需要手动输入密码。"
-                fi
-            else
-                echo "⏭ 跳过 sudo 免密码配置。"
-            fi
-        else
-            echo "❌ 当前用户 $CURRENT_USER 没有 sudo 权限。"
-            printf "是否通过 su 自动配置 sudoers（需要输入 root 密码）? (y/N) "
-            local auto_sudo="N"
-            if read auto_sudo < /dev/tty; then :; else auto_sudo="N"; echo ""; fi
-
-            if [[ "$auto_sudo" =~ ^[Yy]$ ]]; then
-                echo "▶ 请输入 root 密码（以下操作以 root 身份执行）："
-                local safe_current_user="${CURRENT_USER//./_}"
-                local sudoers_cmd="mkdir -p /etc/sudoers.d && echo '$CURRENT_USER ALL=(ALL:ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-$safe_current_user && chmod 440 /etc/sudoers.d/90-$safe_current_user"
-                if su root -c "$sudoers_cmd" < /dev/tty; then
-                    echo "✔ sudoers 配置成功！"
-                    if ! $SUDO -n true 2>/dev/null; then
-                        echo "⚠ 配置已写入，但当前会话尚未生效，请重新登录后再运行本脚本。"
-                        exit 0
-                    fi
-                    echo "✔ sudo 权限验证通过，继续执行..."
-                else
-                    echo "❌ 自动配置失败（root 密码错误或 su 不可用）。"
-                    exit 1
-                fi
-            else
-                echo "请手动以 root 身份执行: usermod -aG sudo $CURRENT_USER 后重试。"
-                exit 1
-            fi
-        fi
+        SUDO=""
     fi
-    echo "------------------------------"
 }
 
 DETECTED_SHELL=""
@@ -1347,31 +1726,30 @@ detect_caller_shell() {
 }
 
 select_target_shell() {
-    if [[ -n "$INSTALL_SHELL" ]]; then
+    local force_reselect="${1:-false}"
+    if [[ "$force_reselect" != true && -n "$INSTALL_SHELL" ]]; then
         return 0
     fi
-    if [[ -n "$ARG_SHELL" ]]; then
+    if [[ "$force_reselect" != true && -n "$ARG_SHELL" ]]; then
         INSTALL_SHELL="$ARG_SHELL"
         return 0
     fi
 
     local default_choice="1"
-    if [[ "$DETECTED_SHELL" == "fish" ]]; then
-        default_choice="1"
-    elif [[ "$DETECTED_SHELL" == "bash" ]]; then
+    if [[ "$INSTALL_SHELL" == "bash" || ( -z "$INSTALL_SHELL" && "$DETECTED_SHELL" == "bash" ) ]]; then
         default_choice="2"
     fi
 
     echo "------------------------------"
-    echo "▶ 请选择要配置的目标 Shell："
+    echo "▶ 请选择目标 Shell 环境："
     case "$default_choice" in
         1)
-            echo "   1) fish (默认，现代化友好交互式 Shell)"
-            echo "   2) bash (通用标准 Shell)"
+            echo "   1) fish (默认，现代化交互式 Shell)"
+            echo "   2) bash (通用服务器标准 Shell)"
             ;;
         2)
-            echo "   1) fish (现代化友好交互式 Shell)"
-            echo "   2) bash (默认，通用标准 Shell)"
+            echo "   1) fish (现代化交互式 Shell)"
+            echo "   2) bash (默认，通用服务器标准 Shell)"
             ;;
     esac
     printf "请输入序号 (1-2，默认 %s): " "$default_choice"
@@ -1452,92 +1830,194 @@ run_backup() {
 }
 
 ensure_fish_installed() {
+    local exit_on_decline="${1:-true}"
     echo "▶ 检查目标 Shell 安装状态..."
     if [[ "$INSTALL_SHELL" == "fish" ]]; then
         echo "▶ 检查 Fish 安装状态..."
         if ! command -v fish &> /dev/null; then
-            echo "ℹ 未检测到 fish。"
+            echo "ℹ 系统尚未安装 fish。"
             local auto_install_fish="Y"
-            printf "是否自动通过 apt 安装 fish? (Y/n) "
+            printf "是否立即通过 apt 安装 fish? (Y/n) "
             if read auto_install_fish < /dev/tty 2>/dev/null; then :; else auto_install_fish="Y"; echo ""; fi
             [[ -z "$auto_install_fish" ]] && auto_install_fish="Y"
 
             if [[ "$auto_install_fish" =~ ^[Yy]$ ]]; then
+                ensure_sudo_ready || return 1
                 echo "▶ 正在更新包管理器并安装 fish..."
                 ensure_apt_updated && $SUDO apt-get install -y fish
                 if command -v fish &> /dev/null; then
                     echo "✔ fish 安装成功: $(fish --version 2>/dev/null | head -n1)"
                 else
-                    echo "❌ fish 安装失败，请手动安装后重试。"
-                    exit 1
+                    echo "❌ fish 安装失败，请检查软件源后重试。"
+                    [[ "$exit_on_decline" == true ]] && exit 1
+                    return 1
                 fi
             else
-                echo "❌ 未安装 fish，已终止安装配置。"
-                exit 1
+                echo "⚠ 未安装 fish。"
+                if [[ "$exit_on_decline" == true ]]; then
+                    echo "❌ 已终止当前 Fish 流程。"
+                    exit 1
+                fi
+                return 1
             fi
         else
             echo "✔ fish 已安装: $(fish --version 2>/dev/null | head -n1)"
         fi
     else
-        echo "▶ 目标 shell 为 bash，跳过 shell 安装检查。"
+        echo "▶ 当前目标 shell 为 bash（系统默认可用）。"
     fi
     echo "------------------------------"
+    return 0
 }
 
-# --- 更新包管理器与安装基础工具 ---
-install_basic_tools() {
-    local tools=("$@")
-    local final_tools=()
-    local skipped_tools=()
+# --- 统一 APT 软件包安装（合并基础工具、Fish 与各 Shell 现代 CLI 工具） ---
+BASIC_APT_PKGS=("curl" "wget" "git" "ca-certificates" "jq" "neovim" "ncurses-term")
+BASH_CLI_APT_PKGS=("trash-cli" "ripgrep" "zoxide" "btop")
+FISH_CLI_APT_PKGS=("trash-cli" "ripgrep" "fd-find" "eza" "bat" "fzf" "zoxide" "gh" "btop")
 
-    for tool in "${tools[@]}"; do
-        if is_installed "$tool"; then
-            skipped_tools+=("$tool")
+install_apt_package_selection() {
+    local title="$1"
+    shift
+    local options=("$@")
+
+    local selected
+    selected=$(select_tools "$title" "${options[@]}")
+
+    if [[ "$selected" == *"SKIP"* ]] || [[ -z "$selected" ]]; then
+        echo "⏭ 跳过 APT 软件包安装。"
+        return 0
+    fi
+
+    local pkgs_to_install=()
+    if [[ "$selected" == *"ALL"* ]]; then
+        for pkg in "${options[@]}"; do
+            if [[ "$pkg" != "ALL"* && "$pkg" != "SKIP"* ]]; then
+                pkgs_to_install+=("$pkg")
+            fi
+        done
+    else
+        for pkg in $selected; do
+            if [[ "$pkg" != "ALL"* && "$pkg" != "SKIP"* ]]; then
+                pkgs_to_install+=("$pkg")
+            fi
+        done
+    fi
+
+    if [[ ${#pkgs_to_install[@]} -eq 0 ]]; then
+        echo "⏭ 未选择任何软件包，跳过安装。"
+        return 0
+    fi
+
+    local final_pkgs=()
+    local skipped_pkgs=()
+    for pkg in "${pkgs_to_install[@]}"; do
+        if is_installed "$pkg"; then
+            skipped_pkgs+=("$pkg")
         else
-            final_tools+=("$tool")
+            final_pkgs+=("$pkg")
         fi
     done
 
-    if [[ ${#skipped_tools[@]} -gt 0 ]]; then
-        echo "⏭ 已安装，跳过: ${skipped_tools[*]}"
+    if [[ ${#skipped_pkgs[@]} -gt 0 ]]; then
+        echo "⏭ 已安装，跳过: ${skipped_pkgs[*]}"
     fi
 
-    if [[ ${#final_tools[@]} -gt 0 ]]; then
+    if [[ ${#final_pkgs[@]} -gt 0 ]]; then
+        ensure_sudo_ready || return 1
         ensure_apt_updated
-        echo "▶ 正在安装基础工具: ${final_tools[*]}"
-        $SUDO apt-get install -y "${final_tools[@]}"
-        echo "✔ 基础工具安装完成"
+        echo "▶ 正在通过 apt 安装选中软件包: ${final_pkgs[*]}"
+        $SUDO apt-get install -y "${final_pkgs[@]}" || echo "⚠ 部分软件包安装失败，请检查软件源或系统版本后重试。"
     else
-        echo "✔ 所有基础工具均已安装。"
+        echo "✔ 所有选中的软件包均已安装。"
+    fi
+
+    if command -v batcat &>/dev/null && ! command -v bat &>/dev/null; then
+        mkdir -p "$HOME/.local/bin"
+        ln -sf "$(command -v batcat)" "$HOME/.local/bin/bat"
+        echo "✔ 已创建 ~/.local/bin/bat -> $(command -v batcat)"
+    fi
+
+    if command -v fdfind &>/dev/null && ! command -v fd &>/dev/null; then
+        ensure_sudo_ready 2>/dev/null && $SUDO ln -sf "$(command -v fdfind)" /usr/local/bin/fd 2>/dev/null || true
     fi
 }
 
 run_basic_tools() {
-    echo "▶ 选择要安装的基础工具："
-    local basic_tools=("ALL" "curl" "wget" "git" "ca-certificates" "jq" "neovim" "ncurses-term" "SKIP")
-    local selected_basic
-    selected_basic=$(select_tools "基础工具安装" "${basic_tools[@]}")
+    install_apt_package_selection "基础工具安装" "ALL" "${BASIC_APT_PKGS[@]}" "SKIP"
+    echo "------------------------------"
+}
 
-    if [[ "$selected_basic" == *"SKIP"* ]] || [[ -z "$selected_basic" ]]; then
-        echo "⏭ 跳过基础工具安装。"
-    else
-        local tools_to_install=()
-        if [[ "$selected_basic" == *"ALL"* ]]; then
-            tools_to_install=("curl" "wget" "git" "ca-certificates" "jq" "neovim" "ncurses-term")
-        else
-            for tool in $selected_basic; do
-                if [[ "$tool" != "ALL"* && "$tool" != "SKIP"* ]]; then
-                    tools_to_install+=("$tool")
-                fi
-            done
-        fi
+run_apt_packages() {
+    local mode="${1:-menu}"
+    local target="${INSTALL_SHELL:-bash}"
 
-        if [[ ${#tools_to_install[@]} -gt 0 ]]; then
-            install_basic_tools "${tools_to_install[@]}"
+    if [[ "$mode" == "full" ]]; then
+        if [[ "$target" == "fish" ]]; then
+            local all_fish_rec=("${BASIC_APT_PKGS[@]}" "fish" "${FISH_CLI_APT_PKGS[@]}")
+            install_apt_package_selection "APT 软件包安装 (基础工具 + Fish + 现代 CLI 工具)" "ALL" "${all_fish_rec[@]}" "SKIP"
         else
-            echo "⏭ 没有选择任何工具，跳过安装。"
+            local all_bash_rec=("${BASIC_APT_PKGS[@]}" "${BASH_CLI_APT_PKGS[@]}")
+            install_apt_package_selection "APT 软件包安装 (基础工具 + Bash 精简 CLI 工具)" "ALL" "${all_bash_rec[@]}" "SKIP"
         fi
+        echo "------------------------------"
+        return 0
     fi
+
+    while true; do
+        echo "------------------------------"
+        echo "=== APT 软件包安装 (统一分支) ==="
+        echo "当前目标 Shell: $target"
+        if [[ "$target" == "fish" ]]; then
+            echo "   1) 安装 Fish 推荐套装 (基础工具 + fish + Fish 现代 CLI 工具)"
+            echo "   2) 自定义多选全部 APT 软件包 (基础工具 + fish + 全部 CLI 工具)"
+            echo "   3) 仅安装基础工具 (${BASIC_APT_PKGS[*]})"
+            echo "   4) 仅安装 Fish 现代 CLI 工具 (${FISH_CLI_APT_PKGS[*]})"
+        else
+            echo "   1) 安装 Bash 推荐套装 (基础工具 + Bash 精简 CLI 工具)"
+            echo "   2) 自定义多选全部 APT 软件包 (基础工具 + fish + 全部 CLI 工具)"
+            echo "   3) 仅安装基础工具 (${BASIC_APT_PKGS[*]})"
+            echo "   4) 仅安装 Bash 精简 CLI 工具 (${BASH_CLI_APT_PKGS[*]})"
+        fi
+        echo "   0) 返回"
+        printf "请输入序号 (0-4，默认 1): "
+
+        local apt_choice="1"
+        if read apt_choice < /dev/tty 2>/dev/null; then :; else apt_choice="0"; echo ""; fi
+        [[ -z "$apt_choice" ]] && apt_choice="1"
+
+        case "$apt_choice" in
+            1)
+                if [[ "$target" == "fish" ]]; then
+                    install_apt_package_selection "APT 推荐套装 (Fish)" "ALL" "${BASIC_APT_PKGS[@]}" "fish" "${FISH_CLI_APT_PKGS[@]}" "SKIP"
+                else
+                    install_apt_package_selection "APT 推荐套装 (Bash)" "ALL" "${BASIC_APT_PKGS[@]}" "${BASH_CLI_APT_PKGS[@]}" "SKIP"
+                fi
+                break
+                ;;
+            2)
+                install_apt_package_selection "自定义多选 APT 软件包" "ALL" "${BASIC_APT_PKGS[@]}" "fish" "${FISH_CLI_APT_PKGS[@]}" "SKIP"
+                break
+                ;;
+            3)
+                run_basic_tools
+                break
+                ;;
+            4)
+                if [[ "$target" == "fish" ]]; then
+                    run_fish_cli_tools
+                else
+                    run_bash_cli_tools
+                fi
+                break
+                ;;
+            0)
+                return 0
+                ;;
+            *)
+                echo "⚠ 无效输入，请重新选择。"
+                ;;
+        esac
+    done
     echo "------------------------------"
 }
 
@@ -1565,10 +2045,9 @@ run_starship() {
     fi
 
     if [[ "$install_starship" =~ ^[Yy]$ ]]; then
+        ensure_sudo_ready || return 1
         ensure_github_proxy
-        if ! command -v curl &> /dev/null; then
-            ensure_apt_updated && $SUDO apt-get install -y curl
-        fi
+        ensure_cmd curl || return 1
         echo "▶ 正在安装 Starship..."
         local temp_starship_sh
         temp_starship_sh=$(mktemp)
@@ -1712,76 +2191,271 @@ run_starship() {
     echo "------------------------------"
 }
 
-# --- 安装字体 ---
+# --- 安装编程字体（支持多款常见字体与 Nerd 版本可选） ---
+install_single_font_pack() {
+    local font_id="$1"
+    local use_nerd="${2:-true}"
+    local font_dir="$3"
+
+    local font_label="" font_url="" repo="" asset_regex=""
+    case "$font_id" in
+        jetbrains-maple-mono)
+            font_label="JetBrains Maple Mono"
+            if [[ "$use_nerd" == true ]]; then
+                font_url="https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/releases/latest/download/JetBrainsMapleMono-NF-XX-XX-XX.zip"
+            else
+                font_url="https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/releases/latest/download/JetBrainsMapleMono-XX-XX-XX-XX.zip"
+            fi
+            ;;
+        jetbrains-mono)
+            font_label="JetBrains Mono"
+            if [[ "$use_nerd" == true ]]; then
+                font_url="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip"
+            else
+                repo="JetBrains/JetBrainsMono"
+                asset_regex='JetBrainsMono-[^/"]+\.zip$'
+            fi
+            ;;
+        openmono)
+            font_label="OpenMono"
+            repo="anomalyco/openmono"
+            if [[ "$use_nerd" == true ]]; then
+                asset_regex='OpenMonoNerd-[^/"]+\.zip$'
+            else
+                asset_regex='OpenMono-[0-9][^/"]*\.zip$'
+            fi
+            ;;
+        maple-mono)
+            font_label="Maple Mono"
+            repo="subframe7536/maple-font"
+            if [[ "$use_nerd" == true ]]; then
+                asset_regex='MapleMono-NF-CN(-unhinted)?\.zip$'
+            else
+                asset_regex='MapleMono-CN(-unhinted)?\.zip$'
+            fi
+            ;;
+        fira-code)
+            font_label="Fira Code"
+            if [[ "$use_nerd" == true ]]; then
+                font_url="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/FiraCode.zip"
+            else
+                repo="tonsky/FiraCode"
+                asset_regex='Fira_Code_v[^/"]+\.zip$'
+            fi
+            ;;
+        cascadia-code)
+            font_label="Cascadia Code"
+            if [[ "$use_nerd" == true ]]; then
+                font_url="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/CascadiaCode.zip"
+            else
+                repo="microsoft/cascadia-code"
+                asset_regex='CascadiaCode-[^/"]+\.zip$'
+            fi
+            ;;
+        hack)
+            font_label="Hack"
+            if [[ "$use_nerd" == true ]]; then
+                font_url="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Hack.zip"
+            else
+                repo="source-foundry/Hack"
+                asset_regex='Hack-v[^/"]+-ttf\.zip$'
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    local variant_desc="标准版"
+    [[ "$use_nerd" == true ]] && variant_desc="Nerd Font 版"
+    echo "▶ 准备安装 $font_label ($variant_desc)..."
+
+    if [[ -z "$font_url" && -n "$repo" ]]; then
+        font_url=$(resolve_github_release_asset "$repo" "$asset_regex" true || true)
+        if [[ -z "$font_url" && "$font_id" == "maple-mono" ]]; then
+            local fallback_regex='MapleMono-TTF(-unhinted)?\.zip$'
+            [[ "$use_nerd" == true ]] && fallback_regex='MapleMono-NF(-unhinted)?\.zip$'
+            font_url=$(resolve_github_release_asset "$repo" "$fallback_regex" true || true)
+        fi
+    fi
+
+    if [[ -z "$font_url" ]]; then
+        echo "⚠ 未能解析 $font_label 的 GitHub 最新 Release 下载链接，跳过该字体。"
+        return 1
+    fi
+
+    local font_temp
+    font_temp=$(mktemp -d)
+    TEMP_FILES+=("$font_temp")
+
+    local download_font_url
+    download_font_url=$(apply_gh_proxy "$font_url")
+    echo "   下载地址: $download_font_url"
+
+    if ! curl -fsSL --connect-timeout 5 -m 60 "$download_font_url" -o "$font_temp/font.zip" 2>/dev/null; then
+        if [[ "$download_font_url" != "$font_url" ]]; then
+            echo "⚠ 加速节点下载失败，尝试直连 GitHub 下载..."
+            curl -fsSL --connect-timeout 5 -m 60 "$font_url" -o "$font_temp/font.zip" 2>/dev/null || true
+        fi
+    fi
+
+    if [[ -s "$font_temp/font.zip" ]]; then
+        unzip -qo "$font_temp/font.zip" -d "$font_temp/unzipped" 2>/dev/null || true
+        local static_fonts=()
+        while IFS= read -r -d '' fp; do
+            static_fonts+=("$fp")
+        done < <(find "$font_temp/unzipped" -type f \( -name "*.ttf" -o -name "*.otf" \) ! -path "*/variable/*" ! -path "*/web/*" ! -path "*/woff2/*" ! -iname "*Variable*" -print0 2>/dev/null)
+
+        if [[ ${#static_fonts[@]} -eq 0 ]]; then
+            while IFS= read -r -d '' fp; do
+                static_fonts+=("$fp")
+            done < <(find "$font_temp/unzipped" -type f \( -name "*.ttf" -o -name "*.otf" \) -print0 2>/dev/null)
+        fi
+
+        if [[ ${#static_fonts[@]} -gt 0 ]]; then
+            for fp in "${static_fonts[@]}"; do
+                cp -f "$fp" "$font_dir/"
+            done
+            echo "✔ $font_label ($variant_desc) 安装成功 (共 ${#static_fonts[@]} 个字体文件)。"
+        else
+            echo "⚠ $font_label 压缩包中未发现可用 .ttf/.otf 文件。"
+        fi
+    else
+        echo "⚠ 下载 $font_label 失败，跳过。"
+    fi
+    rm -rf "$font_temp"
+}
+
 run_fonts() {
     local ask_install="${1:-true}"
     local install_fonts="Y"
     if [[ "$ask_install" == true ]]; then
         install_fonts="N"
-        printf "是否安装 JetBrains Maple Mono 字体? (y/N) "
+        printf "是否安装编程字体 (默认 JetBrains Maple Mono，含 JetBrains Mono / OpenMono 等可选)? (y/N) "
         if read install_fonts < /dev/tty; then :; else install_fonts="N"; echo ""; fi
     fi
 
-    if [[ "$install_fonts" =~ ^[Yy]$ ]]; then
-        if command -v fc-list &>/dev/null && fc-list 2>/dev/null | grep -qi "JetBrainsMapleMono"; then
-            echo "✔ JetBrains Maple Mono 字体已安装，跳过安装。"
-        else
-            ensure_github_proxy
-            echo "▶ 正在安装 JetBrains Maple Mono 字体..."
-            local font_deps=()
-            command -v unzip &>/dev/null || font_deps+=("unzip")
-            command -v fc-cache &>/dev/null || font_deps+=("fontconfig")
-            command -v curl &>/dev/null || command -v wget &>/dev/null || font_deps+=("curl")
-            if [[ ${#font_deps[@]} -gt 0 ]]; then
-                ensure_apt_updated
-                $SUDO apt-get install -y "${font_deps[@]}" 2>/dev/null || true
-            fi
-
-            local font_dir
-            if [[ "$IS_MODERN_SYSTEM" == true ]] || [ -d "$HOME/.local/share" ]; then
-                font_dir="$HOME/.local/share/fonts"
-            else
-                font_dir="$HOME/.fonts"
-            fi
-            mkdir -p "$font_dir"
-
-            local font_temp
-            font_temp=$(mktemp -d)
-            TEMP_FILES+=("$font_temp")
-            local font_url="https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/releases/latest/download/JetBrainsMapleMono-NF-XX-XX-XX.zip"
-            local download_font_url
-            download_font_url=$(apply_gh_proxy "$font_url")
-
-            if ! curl -fsSL "$download_font_url" -o "$font_temp/font.zip" 2>/dev/null && ! wget -q "$download_font_url" -O "$font_temp/font.zip" 2>/dev/null; then
-                if [[ "$download_font_url" != "$font_url" ]]; then
-                    echo "⚠ 从加速节点下载字体失败，尝试直连..."
-                    curl -fsSL "$font_url" -o "$font_temp/font.zip" 2>/dev/null || wget -q "$font_url" -O "$font_temp/font.zip" 2>/dev/null || true
-                fi
-            fi
-
-            if [[ -s "$font_temp/font.zip" ]]; then
-                unzip -qo "$font_temp/font.zip" -d "$font_temp/unzipped" 2>/dev/null || true
-                find "$font_temp/unzipped" -type f \( -name "*.ttf" -o -name "*.otf" \) -exec cp -f {} "$font_dir/" \; 2>/dev/null || true
-                rm -rf "$font_temp"
-                if command -v fc-cache &> /dev/null; then
-                    fc-cache -f "$font_dir" 2>/dev/null || fc-cache -f -v 2>/dev/null || true
-                fi
-                echo "✔ JetBrains Maple Mono 字体安装成功！(路径: $font_dir)"
-            else
-                echo "⚠ 下载字体失败，跳过字体安装。"
-                rm -rf "$font_temp"
-            fi
-        fi
-    else
+    if [[ ! "$install_fonts" =~ ^[Yy]$ ]]; then
         echo "⏭ 跳过字体安装。"
+        echo "------------------------------"
+        return 0
     fi
+
+    echo "▶ 请选择要安装的编程字体 (支持空格或逗号多选，直接回车默认安装 1):"
+    echo "   1) JetBrains Maple Mono (默认，中英融合推荐)"
+    echo "   2) JetBrains Mono       (JetBrains 官方原版)"
+    echo "   3) OpenMono             (Anomaly 基于 Iosevka 定制新字体)"
+    echo "   4) Maple Mono           (圆角连字，含中文 CN 支持)"
+    echo "   5) Fira Code            (经典编程连字字体)"
+    echo "   6) Cascadia Code        (Microsoft 现代终端等宽字体)"
+    echo "   7) Hack                 (经典高清晰终端字体)"
+    echo "   8) 全部安装 (1-7)"
+    echo "   0) 跳过"
+    printf "请输入字体序号 (默认 1): "
+
+    local font_input="1"
+    if read font_input < /dev/tty 2>/dev/null; then :; else font_input="1"; echo ""; fi
+    font_input=$(echo "${font_input:-1}" | tr ',' ' ')
+    [[ -z "$font_input" ]] && font_input="1"
+
+    local selected_ids=()
+    for tok in $font_input; do
+        case "$tok" in
+            0)
+                echo "⏭ 跳过字体安装。"
+                echo "------------------------------"
+                return 0
+                ;;
+            1) selected_ids+=("jetbrains-maple-mono") ;;
+            2) selected_ids+=("jetbrains-mono") ;;
+            3) selected_ids+=("openmono") ;;
+            4) selected_ids+=("maple-mono") ;;
+            5) selected_ids+=("fira-code") ;;
+            6) selected_ids+=("cascadia-code") ;;
+            7) selected_ids+=("hack") ;;
+            8)
+                selected_ids=("jetbrains-maple-mono" "jetbrains-mono" "openmono" "maple-mono" "fira-code" "cascadia-code" "hack")
+                break
+                ;;
+            *)
+                echo "⚠ 忽略无效字体编号: $tok"
+                ;;
+        esac
+    done
+
+    if [[ ${#selected_ids[@]} -eq 0 ]]; then
+        selected_ids=("jetbrains-maple-mono")
+    fi
+
+    local unique_ids=()
+    for fid in "${selected_ids[@]}"; do
+        if [[ " ${unique_ids[*]} " != *" $fid "* ]]; then
+            unique_ids+=("$fid")
+        fi
+    done
+
+    local nerd_choice="Y"
+    printf "是否安装 Nerd Font 图标版本 (推荐用于 Starship / Powerline 终端图标)? (Y/n) "
+    if read nerd_choice < /dev/tty 2>/dev/null; then :; else nerd_choice="Y"; echo ""; fi
+    [[ -z "$nerd_choice" ]] && nerd_choice="Y"
+    local use_nerd=true
+    if [[ ! "$nerd_choice" =~ ^[Yy]$ ]]; then
+        use_nerd=false
+    fi
+
+    ensure_github_proxy
+    local font_deps=()
+    command -v unzip &>/dev/null || font_deps+=("unzip")
+    command -v fc-cache &>/dev/null || font_deps+=("fontconfig")
+    command -v curl &>/dev/null || font_deps+=("curl" "ca-certificates")
+    if [[ ${#font_deps[@]} -gt 0 ]]; then
+        ensure_sudo_ready || true
+        ensure_apt_updated
+        $SUDO apt-get install -y "${font_deps[@]}" 2>/dev/null || true
+    fi
+
+    local font_dir
+    if [[ "$IS_MODERN_SYSTEM" == true ]] || [ -d "$HOME/.local/share" ]; then
+        font_dir="$HOME/.local/share/fonts"
+    else
+        font_dir="$HOME/.fonts"
+    fi
+    mkdir -p "$font_dir"
+
+    for fid in "${unique_ids[@]}"; do
+        install_single_font_pack "$fid" "$use_nerd" "$font_dir" || true
+    done
+
+    if command -v fc-cache &>/dev/null; then
+        echo "▶ 正在刷新字体缓存..."
+        fc-cache -f "$font_dir" 2>/dev/null || fc-cache -f 2>/dev/null || true
+    fi
+    echo "✔ 字体安装流程结束！(安装目录: $font_dir)"
     echo "------------------------------"
 }
 
 run_fish_cli_tools() {
-    echo "▶ 选择要安装的现代 CLI 工具："
-    install_cli_tools "现代 CLI 工具安装 (Fish)" "ALL" "trash-cli" "ripgrep" "fd-find" "eza" "bat" "fzf" "zoxide" "gh" "btop" "SKIP"
+    install_apt_package_selection "现代 CLI 工具安装 (Fish)" "ALL" "${FISH_CLI_APT_PKGS[@]}" "SKIP"
     echo "------------------------------"
+}
+
+run_fish_aliases() {
+    SHELL_RELOAD_HINT=true
+    INSTALL_SHELL="fish"
+    mkdir -p "$HOME/.config/fish/functions"
+    if get_config_file ".config/fish/functions/aliases.fish" "$HOME/.config/fish/functions/aliases.fish"; then
+        if command -v nvim &>/dev/null; then
+            if ! grep -q 'abbr --add vim nvim' "$HOME/.config/fish/functions/aliases.fish" 2>/dev/null; then
+                echo '' >> "$HOME/.config/fish/functions/aliases.fish"
+                echo 'if type -q nvim' >> "$HOME/.config/fish/functions/aliases.fish"
+                echo '    abbr --add vim nvim' >> "$HOME/.config/fish/functions/aliases.fish"
+                echo 'end' >> "$HOME/.config/fish/functions/aliases.fish"
+            fi
+            echo "✔ 已添加 vim -> nvim 的 fish 缩写"
+        fi
+        echo "✔ 已更新 ~/.config/fish/functions/aliases.fish"
+        echo "ℹ 若当前处于 Fish 会话，可执行: source ~/.config/fish/functions/aliases.fish"
+    fi
 }
 
 run_fish_config() {
@@ -1801,18 +2475,7 @@ run_fish_config() {
         fi
 
         if [[ "$selected_fish_cfg" == *"ALL"* || "$selected_fish_cfg" == *"aliases.fish"* ]]; then
-            mkdir -p "$HOME/.config/fish/functions"
-            get_config_file ".config/fish/functions/aliases.fish" "$HOME/.config/fish/functions/aliases.fish"
-            if command -v nvim &> /dev/null; then
-                if ! grep -q 'abbr --add vim nvim' "$HOME/.config/fish/functions/aliases.fish" 2>/dev/null; then
-                    echo '' >> "$HOME/.config/fish/functions/aliases.fish"
-                    echo 'if type -q nvim' >> "$HOME/.config/fish/functions/aliases.fish"
-                    echo '    abbr --add vim nvim' >> "$HOME/.config/fish/functions/aliases.fish"
-                    echo 'end' >> "$HOME/.config/fish/functions/aliases.fish"
-                fi
-                echo "✔ 已添加 vim -> nvim 的 fish 缩写"
-            fi
-            echo "✔ 已安装 ~/.config/fish/functions/aliases.fish"
+            run_fish_aliases
         fi
 
         if [[ "$selected_fish_cfg" == *"ALL"* || "$selected_fish_cfg" == *"config.fish"* ]]; then
@@ -1964,9 +2627,23 @@ EOF
 }
 
 run_bash_cli_tools() {
-    echo "▶ 选择要安装的现代 CLI 工具："
-    install_cli_tools "现代 CLI 工具安装 (Bash)" "ALL" "trash-cli" "ripgrep" "zoxide" "btop" "SKIP"
+    install_apt_package_selection "现代 CLI 工具安装 (Bash)" "ALL" "${BASH_CLI_APT_PKGS[@]}" "SKIP"
     echo "------------------------------"
+}
+
+run_bash_aliases() {
+    SHELL_RELOAD_HINT=true
+    INSTALL_SHELL="bash"
+    if get_config_file ".aliases" "$HOME/.aliases"; then
+        if command -v nvim &>/dev/null; then
+            if ! grep -q "alias vim='nvim'" "$HOME/.aliases" 2>/dev/null; then
+                echo "alias vim='nvim'" >> "$HOME/.aliases"
+            fi
+            echo "✔ 已添加 alias vim='nvim' 到 ~/.aliases"
+        fi
+        echo "✔ 已更新 ~/.aliases"
+        echo "ℹ 若当前处于 Bash 会话，可执行: source ~/.aliases"
+    fi
 }
 
 run_bash_config() {
@@ -1986,14 +2663,7 @@ run_bash_config() {
         fi
 
         if [[ "$selected_bash_cfg" == *"ALL"* || "$selected_bash_cfg" == *".aliases"* ]]; then
-            get_config_file ".aliases" "$HOME/.aliases"
-            if command -v nvim &> /dev/null; then
-                if ! grep -q "alias vim='nvim'" "$HOME/.aliases" 2>/dev/null; then
-                    echo "alias vim='nvim'" >> "$HOME/.aliases"
-                fi
-                echo "✔ 已添加 alias vim=nvim 到 .aliases"
-            fi
-            echo "✔ 已安装 ~/.aliases"
+            run_bash_aliases
         fi
 
         if [[ "$selected_bash_cfg" == *"ALL"* || "$selected_bash_cfg" == *".login_info.sh"* ]]; then
@@ -2019,11 +2689,12 @@ run_mise() {
     fi
 
     if [[ "$install_mise" =~ ^[Yy]$ ]]; then
+        ensure_sudo_ready || return 1
         if command -v mise &>/dev/null; then
             echo "✔ mise 已安装，跳过 apt 安装。"
         else
             echo "▶ 正在通过 apt 安装 mise..."
-            ensure_apt_updated && $SUDO apt-get install -y gpg curl
+            ensure_apt_updated && $SUDO apt-get install -y gpg curl ca-certificates
             $SUDO install -dm 755 /etc/apt/keyrings
             curl -fSs https://mise.jdx.dev/gpg-key.pub | gpg --dearmor | $SUDO tee /etc/apt/keyrings/mise-archive-keyring.gpg > /dev/null
             echo "deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.gpg arch=amd64,arm64,armhf] https://mise.jdx.dev/deb stable main" | $SUDO tee /etc/apt/sources.list.d/mise.list > /dev/null
@@ -2134,6 +2805,7 @@ run_deb_get() {
     fi
 
     if [[ "$install_deb_get" =~ ^[Yy]$ ]]; then
+        ensure_sudo_ready || return 1
         if command -v deb-get &>/dev/null; then
             echo "✔ deb-get 已安装: $(deb-get version 2>/dev/null | head -n1)"
         else
@@ -2255,6 +2927,7 @@ run_apt_modernize() {
         [[ "$explicit_mode" == true ]] && echo "❌ 未检测到 apt 命令。"
         return 0
     fi
+    ensure_sudo_ready || return 1
 
     if apt modernize-sources --assume-no 2>&1 | grep -q 'The following files need modernizing'; then
         echo "=== APT 软件源现代化 (deb822) ==="
@@ -2421,19 +3094,15 @@ configure_docker_daemon() {
     if ! command -v docker &> /dev/null && ! [[ "${INSTALL_DOCKER:-N}" =~ ^[Yy]$ ]]; then
         return 0
     fi
+    ensure_sudo_ready || return 1
 
     echo "------------------------------"
-    echo "=== Docker Daemon 参数与镜像加速配置 ==="
+    echo "=== Docker Daemon 配置 (/etc/docker/daemon.json) ==="
 
     if ! command -v jq &>/dev/null && ! command -v python3 &>/dev/null; then
-        echo "▶ 正在安装 jq 以安全合并 /etc/docker/daemon.json..."
+        echo "▶ 正在安装 jq 以安全写入 /etc/docker/daemon.json..."
         ensure_apt_updated && $SUDO apt-get install -y jq
     fi
-
-    local config_daemon_defaults="Y"
-    printf "是否配置 Docker 推荐基础参数 (日志轮转限制 20m/5个、live-restore 进程热重启)? (Y/n) "
-    if read config_daemon_defaults < /dev/tty; then :; else config_daemon_defaults="Y"; echo ""; fi
-    [[ -z "$config_daemon_defaults" ]] && config_daemon_defaults="Y"
 
     local daemon_modified=false
     local temp_daemon_json
@@ -2443,7 +3112,7 @@ configure_docker_daemon() {
     if [[ -f /etc/docker/daemon.json ]]; then
         if command -v jq &>/dev/null && $SUDO jq empty /etc/docker/daemon.json 2>/dev/null; then
             $SUDO cp /etc/docker/daemon.json "$temp_daemon_json"
-        elif command -v python3 &>/dev/null && $SUDO python3 -c "import json,sys; json.load(open('/etc/docker/daemon.json'))" 2>/dev/null; then
+        elif command -v python3 &>/dev/null && $SUDO python3 -c "import json; json.load(open('/etc/docker/daemon.json'))" 2>/dev/null; then
             $SUDO cp /etc/docker/daemon.json "$temp_daemon_json"
         else
             echo "{}" > "$temp_daemon_json"
@@ -2452,114 +3121,68 @@ configure_docker_daemon() {
         echo "{}" > "$temp_daemon_json"
     fi
 
-    if [[ "$config_daemon_defaults" =~ ^[Yy]$ ]]; then
-        echo "▶ 正在应用 Docker 推荐基础参数..."
-        local defaults_patch='{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "20m",
-    "max-file": "5"
-  },
-  "live-restore": true
-}'
+    local add_eallion_mirror="N"
+    printf "是否将 https://docker.eallion.com 加入 /etc/docker/daemon.json 的 registry-mirrors? (y/N) "
+    if read add_eallion_mirror < /dev/tty 2>/dev/null; then :; else add_eallion_mirror="N"; echo ""; fi
+
+    if [[ "$add_eallion_mirror" =~ ^[Yy]$ ]]; then
+        local target_mirror="https://docker.eallion.com"
+        echo "▶ 正在将 $target_mirror 写入 registry-mirrors..."
         if command -v jq &>/dev/null; then
             local merged_tmp
             merged_tmp=$(mktemp)
             TEMP_FILES+=("$merged_tmp")
-            jq -s '.[0] * .[1]' "$temp_daemon_json" <(echo "$defaults_patch") > "$merged_tmp"
+            jq --arg m "$target_mirror" '
+                .["registry-mirrors"] = (((.["registry-mirrors"] // []) | if type == "array" then . else [] end) + [$m] | unique)
+            ' "$temp_daemon_json" > "$merged_tmp"
             mv -f "$merged_tmp" "$temp_daemon_json"
         elif command -v python3 &>/dev/null; then
             python3 -c "
 import json
 with open('$temp_daemon_json', 'r') as f:
     d = json.load(f)
-d.update({
-    'log-driver': 'json-file',
-    'log-opts': {'max-size': '20m', 'max-file': '5'},
-    'live-restore': True
-})
+mirrors = d.get('registry-mirrors')
+if not isinstance(mirrors, list):
+    mirrors = []
+if '$target_mirror' not in mirrors:
+    mirrors.append('$target_mirror')
+d['registry-mirrors'] = mirrors
 with open('$temp_daemon_json', 'w') as f:
     json.dump(d, f, indent=2)
 "
         fi
         daemon_modified=true
-        echo "✔ 已包含 Docker 推荐基础参数 (log-driver, log-opts, live-restore)。"
+        echo "✔ 已添加镜像加速: $target_mirror"
     else
-        echo "⏭ 跳过 Docker 推荐基础参数配置。"
+        echo "⏭ 跳过添加 docker.eallion.com 镜像加速。"
     fi
 
-    echo "------------------------------"
-    local config_docker_proxy="N"
-    printf "是否配置 Docker 镜像加速节点 (registry-mirrors)? (y/N) "
-    if read config_docker_proxy < /dev/tty; then :; else config_docker_proxy="N"; echo ""; fi
+    local disable_ipv6="N"
+    printf "是否禁用 Docker IPv6 (写入 \"ipv6\": false 与 \"ip6tables\": false)? (y/N) "
+    if read disable_ipv6 < /dev/tty 2>/dev/null; then :; else disable_ipv6="N"; echo ""; fi
 
-    if [[ "$config_docker_proxy" =~ ^[Yy]$ ]]; then
-        echo "▶ 请选择 Docker 镜像加速节点："
-        echo "   1) https://docker.eallion.com (推荐镜像)"
-        echo "   2) https://docker.m.daocloud.io (DaoCloud 加速)"
-        echo "   3) https://mirror.baidubce.com (百度云镜像)"
-        echo "   4) https://dockerproxy.com"
-        echo "   5) https://docker.nju.edu.cn (南京大学开源镜像站)"
-        echo "   6) 自定义镜像加速链接"
-        printf "请输入序号 (1-6，默认 1): "
-
-        local mirror_choice="1"
-        if read mirror_choice < /dev/tty 2>/dev/null; then :; else mirror_choice="1"; echo ""; fi
-        [[ -z "$mirror_choice" ]] && mirror_choice="1"
-
-        local selected_mirror=""
-        case "$mirror_choice" in
-            1) selected_mirror="https://docker.eallion.com" ;;
-            2) selected_mirror="https://docker.m.daocloud.io" ;;
-            3) selected_mirror="https://mirror.baidubce.com" ;;
-            4) selected_mirror="https://dockerproxy.com" ;;
-            5) selected_mirror="https://docker.nju.edu.cn" ;;
-            6)
-                printf "请输入自定义镜像加速链接 (例如 https://docker.eallion.com): "
-                local custom_mirror=""
-                if read custom_mirror < /dev/tty 2>/dev/null; then :; else custom_mirror=""; echo ""; fi
-                custom_mirror=$(echo "$custom_mirror" | tr -d '[:space:]')
-                custom_mirror="${custom_mirror%/}"
-                if [[ -n "$custom_mirror" ]]; then
-                    if [[ ! "$custom_mirror" =~ ^https?:// ]]; then
-                        custom_mirror="https://$custom_mirror"
-                    fi
-                    selected_mirror="$custom_mirror"
-                else
-                    echo "⚠ 输入为空，使用默认镜像加速。"
-                    selected_mirror="https://docker.eallion.com"
-                fi
-                ;;
-            *)
-                echo "⚠ 无效输入，默认使用推荐镜像加速。"
-                selected_mirror="https://docker.eallion.com"
-                ;;
-        esac
-
-        if [[ -n "$selected_mirror" ]]; then
-            echo "▶ 正在配置 Docker 镜像加速: $selected_mirror"
-            local mirror_patch="{\"registry-mirrors\": [\"$selected_mirror\"]}"
-            if command -v jq &>/dev/null; then
-                local merged_tmp
-                merged_tmp=$(mktemp)
-                TEMP_FILES+=("$merged_tmp")
-                jq -s '.[0] * .[1]' "$temp_daemon_json" <(echo "$mirror_patch") > "$merged_tmp"
-                mv -f "$merged_tmp" "$temp_daemon_json"
-            elif command -v python3 &>/dev/null; then
-                python3 -c "
+    if [[ "$disable_ipv6" =~ ^[Yy]$ ]]; then
+        if command -v jq &>/dev/null; then
+            local merged_tmp
+            merged_tmp=$(mktemp)
+            TEMP_FILES+=("$merged_tmp")
+            jq '.ipv6 = false | .ip6tables = false' "$temp_daemon_json" > "$merged_tmp"
+            mv -f "$merged_tmp" "$temp_daemon_json"
+        elif command -v python3 &>/dev/null; then
+            python3 -c "
 import json
 with open('$temp_daemon_json', 'r') as f:
     d = json.load(f)
-d['registry-mirrors'] = ['$selected_mirror']
+d['ipv6'] = False
+d['ip6tables'] = False
 with open('$temp_daemon_json', 'w') as f:
     json.dump(d, f, indent=2)
 "
-            fi
-            daemon_modified=true
-            echo "✔ 镜像加速配置已就绪: $selected_mirror"
         fi
+        daemon_modified=true
+        echo "✔ 已配置禁用 Docker IPv6 (ipv6=false, ip6tables=false)。"
     else
-        echo "⏭ 跳过 Docker 镜像加速节点配置。"
+        echo "⏭ 保持 Docker 默认 IPv6 设置。"
     fi
 
     if [[ "$daemon_modified" == true ]]; then
@@ -2574,14 +3197,56 @@ with open('$temp_daemon_json', 'w') as f:
         cat "$temp_daemon_json"
 
         DOCKER_NEEDS_RESTART=true
-        echo "ℹ Docker 配置已更新（将在脚本结束时提示重启命令以使配置生效）。"
+        echo "ℹ Docker 配置已更新（将在退出/结束时提示重启命令以使配置生效）。"
+    else
+        echo "⏭ /etc/docker/daemon.json 未做修改。"
     fi
     rm -f "$temp_daemon_json" 2>/dev/null || true
 }
 
+install_docker_via_apt_mirror() {
+    local mirror_base="$1"
+    local mirror_name="$2"
+    local distro_repo="debian"
+    [[ "$DISTRO_ID" == "ubuntu" ]] && distro_repo="ubuntu"
+
+    local codename=""
+    if [[ -r /etc/os-release ]]; then
+        codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+    fi
+    if [[ -z "$codename" ]] && command -v lsb_release &>/dev/null; then
+        codename=$(lsb_release -cs 2>/dev/null || true)
+    fi
+    if [[ -z "$codename" ]]; then
+        echo "❌ 无法识别系统代号 (VERSION_CODENAME)，请尝试使用官方脚本安装。"
+        return 1
+    fi
+
+    echo "▶ 正在使用 ${mirror_name} 配置 Docker CE APT 源 (${distro_repo}/${codename})..."
+    ensure_apt_updated
+    $SUDO apt-get install -y ca-certificates curl gnupg
+    $SUDO install -m 0755 -d /etc/apt/keyrings
+
+    local gpg_url="${mirror_base%/}/linux/${distro_repo}/gpg"
+    if ! curl -fsSL --connect-timeout 5 -m 15 "$gpg_url" | $SUDO gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg; then
+        echo "❌ 从 ${mirror_name} 下载 Docker GPG 密钥失败。"
+        return 1
+    fi
+    $SUDO chmod a+r /etc/apt/keyrings/docker.gpg
+
+    local arch
+    arch=$(dpkg --print-architecture)
+    echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.gpg] ${mirror_base%/}/linux/${distro_repo} ${codename} stable" | \
+        $SUDO tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+    $SUDO apt-get update -y
+    APT_UPDATED=true
+    $SUDO apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+}
+
 run_docker() {
     local ask_install="${1:-true}"
-    echo "=== Docker 配置 ==="
+    echo "=== Docker 安装与配置 ==="
     INSTALL_DOCKER="N"
 
     if command -v docker &> /dev/null; then
@@ -2600,54 +3265,94 @@ run_docker() {
         fi
 
         if [[ "$INSTALL_DOCKER" =~ ^[Yy]$ ]]; then
-            if ! command -v curl &> /dev/null; then
-                ensure_apt_updated && $SUDO apt-get install -y curl
-            fi
-            echo "▶ 正在使用官方脚本安装 Docker..."
-            local temp_docker_sh
-            temp_docker_sh=$(mktemp)
-            TEMP_FILES+=("$temp_docker_sh")
-            if curl -fsSL https://get.docker.com -o "$temp_docker_sh"; then
-                $SUDO sh "$temp_docker_sh" < /dev/null || echo "⚠ Docker 安装脚本执行异常，后续配置将继续尝试。"
-                rm -f "$temp_docker_sh"
-                if command -v docker &> /dev/null; then
-                    echo "✔ Docker 安装成功: $(docker --version 2>/dev/null | head -n1)"
-                else
-                    echo "❌ Docker 安装可能未完成。"
-                fi
+            ensure_sudo_ready || return 1
+            ensure_cmd curl || return 1
+            echo "▶ 请选择 Docker 安装方式："
+            echo "   1) Docker 官方安装脚本 (get.docker.com，默认)"
+            echo "   2) 清华大学开源镜像站 (mirrors.tuna.tsinghua.edu.cn/docker-ce)"
+            echo "   3) 阿里云镜像站 (mirrors.aliyun.com/docker-ce)"
+            echo "   4) 腾讯云镜像站 (mirrors.cloud.tencent.com/docker-ce)"
+            echo "   5) 跳过 Docker 安装"
+            printf "请输入序号 (1-5，默认 1): "
+
+            local docker_src_choice="1"
+            if read docker_src_choice < /dev/tty 2>/dev/null; then :; else docker_src_choice="1"; echo ""; fi
+            [[ -z "$docker_src_choice" ]] && docker_src_choice="1"
+
+            case "$docker_src_choice" in
+                1)
+                    echo "▶ 正在使用 Docker 官方脚本安装..."
+                    local temp_docker_sh
+                    temp_docker_sh=$(mktemp)
+                    TEMP_FILES+=("$temp_docker_sh")
+                    if curl -fsSL --connect-timeout 5 -m 20 https://get.docker.com -o "$temp_docker_sh"; then
+                        $SUDO sh "$temp_docker_sh" < /dev/null || echo "⚠ Docker 安装脚本执行异常。"
+                        rm -f "$temp_docker_sh"
+                    else
+                        echo "❌ 下载 Docker 官方安装脚本失败。"
+                    fi
+                    ;;
+                2)
+                    install_docker_via_apt_mirror "https://mirrors.tuna.tsinghua.edu.cn/docker-ce" "清华大学镜像" || true
+                    ;;
+                3)
+                    install_docker_via_apt_mirror "https://mirrors.aliyun.com/docker-ce" "阿里云镜像" || true
+                    ;;
+                4)
+                    install_docker_via_apt_mirror "https://mirrors.cloud.tencent.com/docker-ce" "腾讯云镜像" || true
+                    ;;
+                5)
+                    echo "⏭ 跳过 Docker 安装。"
+                    ;;
+                *)
+                    echo "⚠ 无效输入，默认使用官方安装脚本。"
+                    local temp_docker_sh
+                    temp_docker_sh=$(mktemp)
+                    TEMP_FILES+=("$temp_docker_sh")
+                    if curl -fsSL --connect-timeout 5 -m 20 https://get.docker.com -o "$temp_docker_sh"; then
+                        $SUDO sh "$temp_docker_sh" < /dev/null || true
+                        rm -f "$temp_docker_sh"
+                    fi
+                    ;;
+            esac
+
+            if command -v docker &> /dev/null; then
+                echo "✔ Docker 安装成功: $(docker --version 2>/dev/null | head -n1)"
             else
-                echo "❌ 下载 Docker 官方安装脚本失败。"
+                echo "⚠ Docker 尚未安装完成。"
             fi
         else
             echo "⏭ 跳过 Docker 安装。"
         fi
     fi
 
-    init_user_context
-    if [[ "$TARGET_USER" != "root" ]]; then
-        if id -nG "$TARGET_USER" 2>/dev/null | grep -qw "docker"; then
-            echo "✔ 用户 $TARGET_USER 已在 docker 用户组中。"
-        else
-            printf "是否添加用户 %s 到 docker 用户组 (免 sudo 运行 docker)? (y/N) " "$TARGET_USER"
-            if read ADD_DOCKER_GRP < /dev/tty; then :; else ADD_DOCKER_GRP="N"; echo ""; fi
-
-            if [[ "$ADD_DOCKER_GRP" =~ ^[Yy]$ ]]; then
-                if ! getent group docker > /dev/null 2>&1; then
-                    echo "▶ 创建 docker 用户组..."
-                    $SUDO groupadd docker
-                fi
-                echo "▶ 添加用户 $TARGET_USER 到 docker 组..."
-                $SUDO usermod -aG docker "$TARGET_USER"
-                echo "✔ 用户 $TARGET_USER 已成功添加到 docker 组 (注销并重新登录终端后生效)。"
+    if command -v docker &> /dev/null; then
+        ensure_sudo_ready || return 1
+        init_user_context
+        if [[ "$TARGET_USER" != "root" ]]; then
+            if id -nG "$TARGET_USER" 2>/dev/null | grep -qw "docker"; then
+                echo "✔ 用户 $TARGET_USER 已在 docker 用户组中。"
             else
-                echo "⏭ 跳过添加 docker 用户组。"
-            fi
-        fi
-    else
-        echo "ℹ 当前为 root 用户，无需配置普通用户 docker 组免 sudo。"
-    fi
+                printf "是否添加用户 %s 到 docker 用户组 (免 sudo 运行 docker)? (y/N) " "$TARGET_USER"
+                if read ADD_DOCKER_GRP < /dev/tty; then :; else ADD_DOCKER_GRP="N"; echo ""; fi
 
-    configure_docker_daemon
+                if [[ "$ADD_DOCKER_GRP" =~ ^[Yy]$ ]]; then
+                    if ! getent group docker > /dev/null 2>&1; then
+                        echo "▶ 创建 docker 用户组..."
+                        $SUDO groupadd docker
+                    fi
+                    echo "▶ 添加用户 $TARGET_USER 到 docker 组..."
+                    $SUDO usermod -aG docker "$TARGET_USER"
+                    echo "✔ 用户 $TARGET_USER 已成功添加到 docker 组 (注销并重新登录终端后生效)。"
+                else
+                    echo "⏭ 跳过添加 docker 用户组。"
+                fi
+            fi
+        else
+            echo "ℹ 当前为 root 用户，无需配置普通用户 docker 组免 sudo。"
+        fi
+        configure_docker_daemon
+    fi
     echo "------------------------------"
 }
 
@@ -2664,6 +3369,7 @@ run_ssh() {
     fi
 
     if [[ "$configure_ssh" =~ ^[Yy]$ ]]; then
+        ensure_sudo_ready || return 1
         init_user_context
         echo "▶ 开始配置 SSH 服务..."
 
@@ -2950,6 +3656,7 @@ run_ufw() {
     fi
 
     if [[ "$install_ufw" =~ ^[Yy]$ ]]; then
+        ensure_sudo_ready || return 1
         if [[ "$IS_PVE_LXC" == true ]]; then
             echo "ℹ 检测到当前处于 PVE LXC 容器环境。"
             if ! $SUDO iptables -L -n &>/dev/null; then
@@ -3044,6 +3751,7 @@ run_ufw_docker() {
     fi
 
     if [[ "$install_ufw_docker" =~ ^[Yy]$ ]]; then
+        ensure_sudo_ready || return 1
         if ! command -v docker &> /dev/null; then
             echo "⏭ 未检测到 Docker，跳过 UFW Docker 安装。"
         else
@@ -3106,6 +3814,7 @@ run_fail2ban() {
     fi
 
     if [[ "$install_fail2ban" =~ ^[Yy]$ ]]; then
+        ensure_sudo_ready || return 1
         if [[ "$IS_PVE_LXC" == true ]]; then
             if ! $SUDO iptables -L -n &>/dev/null; then
                 echo "⚠ 提示: 当前 PVE LXC 容器环境受限，Fail2ban 在无内核 netfilter 权限时将无法生效。"
@@ -3280,65 +3989,531 @@ print_completion_summary() {
     echo ""
     if [[ "$RUN_FULL" == true && -n "$INSTALL_SHELL" ]]; then
         echo "$INSTALL_SHELL 环境配置完成。"
+    elif [[ "$RUN_MENU" == true ]]; then
+        echo "已退出 dot 管理菜单。"
     else
         echo "指定模块配置完成。"
     fi
 }
 
+###
+# dot 命令自身安装 / 更新 / 卸载 (/usr/local/bin/dot)
+###
+_atomic_install_dot_from_file() {
+    local src_file="$1"
+    if [[ ! -s "$src_file" ]]; then
+        echo "❌ 源文件为空，取消安装 dot。"
+        return 1
+    fi
+    if ! bash -n "$src_file" 2>/dev/null || ! grep -q 'run_dot_menu' "$src_file" 2>/dev/null; then
+        echo "❌ 脚本完整性或语法校验失败，已中止安装/升级 dot。"
+        return 1
+    fi
+    ensure_sudo_ready || return 1
+    local staged="${DOT_BIN_PATH}.tmp.$$"
+    if $SUDO cp -f "$src_file" "$staged" && $SUDO chmod 755 "$staged" && $SUDO mv -f "$staged" "$DOT_BIN_PATH"; then
+        return 0
+    fi
+    $SUDO rm -f "$staged" 2>/dev/null || true
+    return 1
+}
+
+_download_latest_setup_to() {
+    local out_file="$1"
+    ensure_cmd curl || return 1
+    ensure_ca_certificates || true
+
+    local primary=""
+    if [[ -n "$ONLINE_RAW_BASE_URL" ]]; then
+        primary="${ONLINE_RAW_BASE_URL%/}/setup.sh"
+    elif [[ -n "$RAW_BASE_ARG" ]]; then
+        local cand
+        cand=$(detect_raw_candidate)
+        primary="${cand%/}/setup.sh"
+    fi
+
+    local candidates=()
+    [[ -n "$primary" ]] && candidates+=("$primary")
+    candidates+=("$(apply_gh_proxy "${GH_MAIN_RAW}/setup.sh")" "${GH_MAIN_RAW}/setup.sh" "${CNB_MAIN_RAW}/setup.sh")
+
+    for url in "${candidates[@]}"; do
+        [[ -z "$url" ]] && continue
+        echo "▶ 尝试获取最新脚本: $url"
+        if curl -fsSL --connect-timeout 5 -m 20 "$url" -o "$out_file" 2>/dev/null && \
+           [[ -s "$out_file" ]] && bash -n "$out_file" 2>/dev/null && grep -q 'run_dot_menu' "$out_file" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+install_dot_binary() {
+    echo "=== 安装 / 修复全局命令 dot ==="
+    local tmp_src=""
+    tmp_src=$(mktemp)
+    TEMP_FILES+=("$tmp_src")
+
+    if [[ -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
+        cp -f "$DOTFILES_DIR/setup.sh" "$tmp_src"
+        echo "▶ 使用本地仓库源文件: $DOTFILES_DIR/setup.sh"
+    elif [[ -f "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]}" != "$DOT_BIN_PATH" && "${BASH_SOURCE[0]}" != /dev/fd/* && "${BASH_SOURCE[0]}" != /proc/* && -s "${BASH_SOURCE[0]}" ]]; then
+        cp -f "${BASH_SOURCE[0]}" "$tmp_src"
+        echo "▶ 使用当前脚本源文件: ${BASH_SOURCE[0]}"
+    else
+        echo "▶ 正在从在线源下载 setup.sh 以安装 dot..."
+        if ! _download_latest_setup_to "$tmp_src"; then
+            echo "❌ 下载 setup.sh 失败，无法安装 dot。"
+            return 1
+        fi
+    fi
+
+    if _atomic_install_dot_from_file "$tmp_src"; then
+        echo "✔ dot 已安装到 $DOT_BIN_PATH，现在可在任意目录直接输入 'dot' 使用。"
+    else
+        echo "❌ 安装 dot 到 $DOT_BIN_PATH 失败。"
+        return 1
+    fi
+}
+
+run_dot_update() {
+    echo "=== 升级 dot 命令 ==="
+    DOT_SELF_REPLACED=false
+    local tmp_new
+    tmp_new=$(mktemp)
+    TEMP_FILES+=("$tmp_new")
+
+    local used_local=false
+    if [[ "$FORCE_LOCAL" == true && -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
+        cp -f "$DOTFILES_DIR/setup.sh" "$tmp_new"
+        used_local=true
+    elif [[ -f "$DOTFILES_REPO_FILE" ]]; then
+        local saved_repo
+        saved_repo=$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)
+        if is_valid_repo_dir "$saved_repo" && [[ -d "$saved_repo/.git" ]] && command -v git &>/dev/null; then
+            printf "检测到本地仓库 (%s)，是否先 git pull 并从本地仓库升级 dot? (Y/n) " "$saved_repo"
+            local sync_local="Y"
+            if read sync_local < /dev/tty 2>/dev/null; then :; else sync_local="Y"; echo ""; fi
+            [[ -z "$sync_local" ]] && sync_local="Y"
+            if [[ "$sync_local" =~ ^[Yy]$ ]]; then
+                git -C "$saved_repo" pull --ff-only || echo "⚠ git pull 失败，将使用当前本地文件或远程源。"
+                cp -f "$saved_repo/setup.sh" "$tmp_new"
+                used_local=true
+            fi
+        fi
+    fi
+
+    if [[ "$used_local" != true ]]; then
+        if ! _download_latest_setup_to "$tmp_new"; then
+            echo "❌ 无法下载最新 dot 脚本。"
+            return 1
+        fi
+    fi
+
+    if [[ -f "$DOT_BIN_PATH" ]] && command -v sha256sum &>/dev/null; then
+        local cur_sha new_sha
+        cur_sha=$(sha256sum "$DOT_BIN_PATH" 2>/dev/null | awk '{print $1}')
+        new_sha=$(sha256sum "$tmp_new" 2>/dev/null | awk '{print $1}')
+        if [[ -n "$cur_sha" && "$cur_sha" == "$new_sha" ]]; then
+            echo "✔ 当前 dot 已是最新版本 ($DOT_BIN_PATH)。"
+            return 0
+        fi
+    fi
+
+    if _atomic_install_dot_from_file "$tmp_new"; then
+        DOT_SELF_REPLACED=true
+        echo "✔ dot 已成功升级 ($DOT_BIN_PATH)！"
+    else
+        echo "❌ dot 升级失败。"
+        return 1
+    fi
+}
+
+run_dot_remove() {
+    echo "=== 卸载 dot 命令 ==="
+    if [[ ! -e "$DOT_BIN_PATH" ]]; then
+        echo "ℹ 未检测到 $DOT_BIN_PATH，无需卸载。"
+        return 0
+    fi
+
+    printf "确定要卸载全局命令 %s 吗 (不会删除 ~/.bashrc / ~/.config/fish 等配置)? (y/N) " "$DOT_BIN_PATH"
+    local confirm_rm="N"
+    if read confirm_rm < /dev/tty 2>/dev/null; then :; else confirm_rm="N"; echo ""; fi
+    if [[ ! "$confirm_rm" =~ ^[Yy]$ ]]; then
+        echo "⏭ 已取消卸载。"
+        return 0
+    fi
+
+    ensure_sudo_ready || return 1
+    if $SUDO rm -f "$DOT_BIN_PATH"; then
+        echo "✔ 已卸载 $DOT_BIN_PATH（个人 dotfiles 配置文件与备份目录已保留）。"
+    else
+        echo "❌ 卸载失败，请检查权限。"
+        return 1
+    fi
+}
+
+###
+# 完整新机器首次初始化流程
+###
+run_full_setup() {
+    echo "=== 正在开始完整初始化配置 ($INSTALL_SHELL) ==="
+    echo "▶ 操作系统: $DISTRO_NAME $DISTRO_VERSION"
+    echo "▶ 运行环境: $ENV_DESC"
+    echo "▶ 配置来源: $( [[ "$INSTALL_MODE" == "local" ]] && echo "本地仓库 ($DOTFILES_DIR)" || echo "在线远程" )"
+    echo "------------------------------"
+    cd ~
+    echo "------------------------------"
+
+    run_backup true
+
+    if [[ ! -x "$DOT_BIN_PATH" ]]; then
+        local install_dot_full="Y"
+        printf "是否同时安装全局命令 dot (%s)，方便日后随时管理配置? (Y/n) " "$DOT_BIN_PATH"
+        if read install_dot_full < /dev/tty 2>/dev/null; then :; else install_dot_full="Y"; echo ""; fi
+        [[ -z "$install_dot_full" ]] && install_dot_full="Y"
+        if [[ "$install_dot_full" =~ ^[Yy]$ ]]; then
+            install_dot_binary || true
+        fi
+        echo "------------------------------"
+    fi
+
+    select_github_proxy
+    run_apt_packages "full"
+    run_starship true
+    run_fonts true
+
+    if [[ "$INSTALL_SHELL" == "fish" ]]; then
+        echo "=== 开始安装 FISH 配置 ==="
+        run_fish_config
+        install_fisher_plugins
+        echo "------------------------------"
+    else
+        echo "=== 开始安装 BASH 配置 ==="
+        run_omb true
+        run_bash_config
+    fi
+
+    run_mise true
+    run_deb_get true
+    run_apt_modernize false
+    echo "▶ 正在配置其他配置文件..."
+    run_git_config true
+    run_ghostty_config true
+    run_docker true
+    run_ssh true
+    echo "▶ 安全工具配置..."
+    run_ufw true
+    run_ufw_docker true
+    run_fail2ban true
+    print_completion_summary
+}
+
+###
+# dot 聚合子菜单
+###
+_menu_pause() {
+    echo ""
+    printf "按回车键返回上一级菜单..."
+    read -r _ < /dev/tty 2>/dev/null || true
+}
+
+menu_package_extensions() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 包管理与运行时扩展 ==="
+        echo "   1) 执行 APT 软件源 DEB822 (.sources) 转换与 i386 修复"
+        echo "   2) 安装与配置 deb-get (含 eallion 软件源选项)"
+        echo "   3) 安装与配置 Mise (及可选 Node.js / pnpm)"
+        echo "   4) 一键顺序执行以上全部"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-4): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) run_apt_modernize true; _menu_pause ;;
+            2) run_deb_get false; _menu_pause ;;
+            3) run_mise false; _menu_pause ;;
+            4) run_apt_modernize true; run_deb_get false; run_mise false; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+menu_shell_and_aliases() {
+    while true; do
+        echo "------------------------------"
+        echo "=== Shell 配置、Aliases 与插件 (当前目标: $INSTALL_SHELL) ==="
+        echo "   1) 仅更新 Bash Aliases (~/.aliases)"
+        echo "   2) 仅更新 Fish Aliases (~/.config/fish/functions/aliases.fish)"
+        echo "   3) 安装当前目标 Shell ($INSTALL_SHELL) 完整配置段"
+        echo "   4) 安装 Bash 配置文件 (.bashrc, .aliases, .login_info.sh)"
+        echo "   5) 安装 Fish 配置文件 (config.fish, aliases.fish, fish_plugins, .login_info.sh)"
+        echo "   6) 安装 Oh My Bash 与 Starship 插件"
+        echo "   7) 安装 Fisher 与 Fish 插件"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-7): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) run_bash_aliases; _menu_pause ;;
+            2) run_fish_aliases; _menu_pause ;;
+            3)
+                if [[ "$INSTALL_SHELL" == "fish" ]]; then
+                    ensure_fish_installed false && { run_fish_config; install_fisher_plugins; }
+                else
+                    run_omb true
+                    run_bash_config
+                fi
+                _menu_pause
+                ;;
+            4) run_bash_config; _menu_pause ;;
+            5) ensure_fish_installed false && run_fish_config; _menu_pause ;;
+            6) run_omb false; _menu_pause ;;
+            7) ensure_fish_installed false && install_fisher_plugins; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+menu_desktop_and_git() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 终端美化与个人配置 ==="
+        echo "   1) Starship 提示符安装与 Preset 主题配置"
+        echo "   2) 安装编程字体 (JetBrains Maple Mono / JetBrains Mono / OpenMono 等)"
+        echo "   3) 安装 Ghostty 终端配置文件"
+        echo "   4) 安装与交互配置 Git (.gitconfig)"
+        echo "   5) 一键顺序执行以上全部"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-5): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) run_starship false; _menu_pause ;;
+            2) run_fonts false; _menu_pause ;;
+            3) run_ghostty_config false; _menu_pause ;;
+            4) run_git_config false; _menu_pause ;;
+            5) run_starship false; run_fonts false; run_ghostty_config false; run_git_config false; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+menu_security() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 服务器安全与防火墙 ==="
+        echo "   1) 一键顺序安全加固 (SSH -> UFW -> Fail2ban，自动传递新端口)"
+        echo "   2) 仅配置 SSH 服务 (端口、密钥与登录策略)"
+        echo "   3) 仅安装与配置 UFW 防火墙"
+        echo "   4) 仅安装与配置 ufw-docker 规则"
+        echo "   5) 仅安装与配置 Fail2ban (SSH 防爆破)"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-5): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) run_ssh false; run_ufw false; run_fail2ban false; _menu_pause ;;
+            2) run_ssh false; _menu_pause ;;
+            3) run_ufw false; _menu_pause ;;
+            4) run_ufw_docker false; _menu_pause ;;
+            5) run_fail2ban false; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+menu_backup() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 配置文件备份与回滚 ==="
+        echo "   1) 立即备份当前配置文件"
+        echo "   2) 从最新备份回滚恢复"
+        echo "   3) 清除历史备份"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-3): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) run_backup false; _menu_pause ;;
+            2) run_rollback || true; _menu_pause ;;
+            3) run_clean_backup || true; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+menu_source_and_proxy() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 来源模式与网络加速设置 ==="
+        echo "   当前来源: $( [[ "$INSTALL_MODE" == "local" ]] && echo "本地仓库 ($DOTFILES_DIR)" || echo "在线远程 (${ONLINE_RAW_BASE_URL:-自动探测})" )"
+        echo "   当前 GitHub 代理: ${GH_PROXY:-直连 GitHub}"
+        echo "   1) 重新选择是否 clone 本地仓库 / 切换远程模式"
+        echo "   2) 重新配置 GitHub 加速代理 (可选，绝不强制内网节点)"
+        echo "   3) 手动指定在线 Raw 基础源 (GitHub / CNB / 自定义)"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-3): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) INSTALL_MODE="online"; DOTFILES_DIR=""; SOURCE_PROMPTED=false; select_source_mode; _menu_pause ;;
+            2) GH_PROXY_CONFIGURED=false; DOTFILES_GH_PROXY=""; select_github_proxy; _menu_pause ;;
+            3) ONLINE_RAW_BASE_URL=""; ensure_online_raw_base; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+run_dot_menu() {
+    handle_root_and_sudo true false
+    select_source_mode
+    select_target_shell
+    if [[ "$INSTALL_SHELL" == "fish" ]]; then
+        ensure_fish_installed false || true
+    fi
+
+    cd ~
+
+    while true; do
+        local dot_state="未安装"
+        [[ -x "$DOT_BIN_PATH" ]] && dot_state="已安装 ($DOT_BIN_PATH)"
+        local src_state="在线远程"
+        [[ "$INSTALL_MODE" == "local" ]] && src_state="本地 ($DOTFILES_DIR)"
+
+        echo ""
+        echo "========================================================================"
+        echo "                         Dotfiles 管理菜单 (dot)"
+        echo "========================================================================"
+        echo "  系统: $DISTRO_NAME $DISTRO_VERSION | 环境: $ENV_DESC"
+        echo "  用户: $(whoami) | 目标 Shell: $INSTALL_SHELL | 来源: $src_state"
+        echo "  dot 状态: $dot_state"
+        echo "------------------------------------------------------------------------"
+        echo "  [1]  完整首次全流程配置 (新机器推荐)"
+        echo "  [2]  切换当前目标 Shell (当前: $INSTALL_SHELL)"
+        echo ""
+        echo "  -- 软件与环境安装 --"
+        echo "  [3]  APT 软件包安装 (基础工具 / CLI 工具 / Fish)"
+        echo "  [4]  包管理与运行时扩展 (APT 源 DEB822 / deb-get / Mise)"
+        echo ""
+        echo "  -- Shell 与桌面美化 --"
+        echo "  [5]  Shell 配置、Aliases 与插件 (更新 Aliases / 主配置 / OMB / Fisher)"
+        echo "  [6]  终端美化与个人配置 (Starship / 多款编程字体 / Ghostty / Git)"
+        echo ""
+        echo "  -- 容器与服务器安全 --"
+        echo "  [7]  Docker 安装与 daemon.json 配置 (多安装源 / docker.eallion.com / 禁 IPv6)"
+        echo "  [8]  服务器安全加固 (一键 SSH+UFW+Fail2ban / 单项 / ufw-docker)"
+        echo ""
+        echo "  -- 备份、源与 dot 自管理 --"
+        echo "  [9]  配置文件备份与回滚 (备份 / 恢复 / 清除)"
+        echo "  [10] 用户与 sudo 权限配置 (--user)"
+        echo "  [11] 升级 dot 命令 (--update)"
+        echo "  [12] 安装 / 修复 dot 命令到 $DOT_BIN_PATH (--install)"
+        echo "  [13] 卸载 dot 命令 (--remove / --uninstall)"
+        echo "  [14] 来源模式与 GitHub 加速代理设置"
+        echo ""
+        echo "  [0]  退出菜单"
+        echo "========================================================================"
+        printf "请输入操作编号 (0-14): "
+
+        local choice=""
+        if read choice < /dev/tty 2>/dev/null; then :; else choice="0"; echo ""; fi
+
+        case "$choice" in
+            1)
+                RUN_FULL=true
+                run_full_setup
+                RUN_FULL=false
+                _menu_pause
+                ;;
+            2)
+                select_target_shell true
+                if [[ "$INSTALL_SHELL" == "fish" ]]; then
+                    ensure_fish_installed false || true
+                fi
+                ;;
+            3)
+                run_apt_packages "menu"
+                _menu_pause
+                ;;
+            4) menu_package_extensions ;;
+            5) menu_shell_and_aliases ;;
+            6) menu_desktop_and_git ;;
+            7)
+                run_docker false
+                _menu_pause
+                ;;
+            8) menu_security ;;
+            9) menu_backup ;;
+            10)
+                handle_root_and_sudo true true
+                _menu_pause
+                ;;
+            11)
+                run_dot_update || true
+                if [[ "$DOT_SELF_REPLACED" == true && "${BASH_SOURCE[0]}" == "$DOT_BIN_PATH" ]]; then
+                    echo "ℹ 已更新 $DOT_BIN_PATH，请重新执行 'dot' 加载最新版本。"
+                    return 0
+                fi
+                _menu_pause
+                ;;
+            12)
+                install_dot_binary || true
+                _menu_pause
+                ;;
+            13)
+                run_dot_remove || true
+                _menu_pause
+                ;;
+            14) menu_source_and_proxy ;;
+            0|q|Q)
+                print_completion_summary
+                return 0
+                ;;
+            *)
+                echo "⚠ 无效输入 '$choice'，请输入 0-14。"
+                ;;
+        esac
+    done
+}
+
 main() {
     detect_caller_shell
 
+    if [[ "$ACTION_MODE" == "install-dot" ]]; then
+        install_dot_binary
+        return $?
+    elif [[ "$ACTION_MODE" == "update-dot" ]]; then
+        run_dot_update
+        return $?
+    elif [[ "$ACTION_MODE" == "remove-dot" ]]; then
+        run_dot_remove
+        return $?
+    fi
+
+    if [[ "$RUN_MENU" == true ]]; then
+        run_dot_menu
+        return 0
+    fi
+
     if [[ "$RUN_FULL" == true ]]; then
         handle_root_and_sudo true true
+        select_source_mode
         select_target_shell
-
-        echo "=== 正在开始配置 $INSTALL_SHELL 环境 ==="
-        echo "▶ 操作系统: $DISTRO_NAME $DISTRO_VERSION"
-        echo "▶ 运行环境: $ENV_DESC"
-        echo "脚本将自动备份你的配置文件"
-        echo "------------------------------"
-        cd ~
-        echo "------------------------------"
-
-        run_backup true
-        ensure_fish_installed
-        select_github_proxy
-        run_basic_tools
-        run_starship true
-        run_fonts true
-
-        if [[ "$INSTALL_SHELL" == "fish" ]]; then
-            echo "=== 开始安装 FISH 配置 ==="
-            run_fish_cli_tools
-            run_fish_config
-            install_fisher_plugins
-            echo "------------------------------"
-        else
-            echo "=== 开始安装 BASH 配置 ==="
-            run_omb true
-            run_bash_cli_tools
-            run_bash_config
-        fi
-
-        run_mise true
-        run_deb_get true
-        run_apt_modernize false
-        echo "▶ 正在配置其他配置文件..."
-        run_git_config true
-        run_ghostty_config true
-        run_docker true
-        run_ssh true
-        echo "▶ 安全工具配置..."
-        run_ufw true
-        run_ufw_docker true
-        run_fail2ban true
-        print_completion_summary
+        ensure_fish_installed true
+        run_full_setup
         return 0
     fi
 
     local needs_sudo=false
     local allow_user_switch=false
-    if has_module "user" || has_module "basic-tools" || has_module "cli-tools" || has_module "starship" || \
+    if has_module "user" || has_module "apt" || has_module "basic-tools" || has_module "cli-tools" || has_module "starship" || \
        has_module "fonts" || has_module "fish-section" || has_module "bash-section" || has_module "mise" || \
        has_module "deb-get" || has_module "apt-modernize" || has_module "docker" || has_module "ssh" || \
        has_module "ufw" || has_module "ufw-docker" || has_module "fail2ban"; then
@@ -3356,7 +4531,7 @@ main() {
 
     handle_root_and_sudo "$allow_user_switch" "$needs_sudo"
 
-    if has_module "cli-tools" || has_module "shell-config"; then
+    if has_module "apt" || has_module "cli-tools" || has_module "shell-config" || has_module "aliases"; then
         select_target_shell
     elif [[ -n "$ARG_SHELL" ]]; then
         INSTALL_SHELL="$ARG_SHELL"
@@ -3375,18 +4550,22 @@ main() {
 
     if has_module "fish-section"; then
         INSTALL_SHELL="fish"
-        ensure_fish_installed
+        ensure_fish_installed true
     fi
 
-    if has_module "basic-tools"; then
-        run_basic_tools
-    fi
+    if has_module "apt"; then
+        run_apt_packages "menu"
+    else
+        if has_module "basic-tools"; then
+            run_basic_tools
+        fi
 
-    if has_module "cli-tools"; then
-        if [[ "$INSTALL_SHELL" == "fish" ]]; then
-            run_fish_cli_tools
-        else
-            run_bash_cli_tools
+        if has_module "cli-tools"; then
+            if [[ "$INSTALL_SHELL" == "fish" ]]; then
+                run_fish_cli_tools
+            else
+                run_bash_cli_tools
+            fi
         fi
     fi
 
@@ -3405,20 +4584,28 @@ main() {
     fi
 
     if has_module "bash-section"; then
-        has_module "cli-tools" || run_bash_cli_tools
+        if ! has_module "apt" && ! has_module "cli-tools"; then
+            run_bash_cli_tools
+        fi
         run_bash_config
     elif has_module "bash-config" || { has_module "shell-config" && [[ "$INSTALL_SHELL" == "bash" ]]; }; then
         run_bash_config
+    elif has_module "bash-aliases" || { has_module "aliases" && [[ "$INSTALL_SHELL" == "bash" ]]; }; then
+        run_bash_aliases
     fi
 
     if has_module "fish-section"; then
-        has_module "cli-tools" || run_fish_cli_tools
+        if ! has_module "apt" && ! has_module "cli-tools"; then
+            run_fish_cli_tools
+        fi
         run_fish_config
         install_fisher_plugins
         echo "------------------------------"
     else
         if has_module "fish-config" || { has_module "shell-config" && [[ "$INSTALL_SHELL" == "fish" ]]; }; then
             run_fish_config
+        elif has_module "fish-aliases" || { has_module "aliases" && [[ "$INSTALL_SHELL" == "fish" ]]; }; then
+            run_fish_aliases
         fi
 
         if has_module "fisher"; then

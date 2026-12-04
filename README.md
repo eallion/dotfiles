@@ -6,70 +6,81 @@ My dotfiles, keep it simple.
 
 ### Setup
 
-#### 方法一：通过 curl 在线一键安装
+#### 方法一：安装 `dot` 交互菜单或直接在线执行
 
-脚本会自动根据入口链接识别并锁定当前平台下载源；如遇单个文件网络波动，亦会自动尝试备用镜像源。
+支持直接运行交互式菜单，也支持将脚本安装为全局命令 `/usr/local/bin/dot`：
 
-**1. GitHub 源（海外推荐 / 默认）：**
+**1. 安装 `dot` 命令并打开交互菜单（推荐）：**
 
-- Fish (开发 / 桌面推荐)
+```bash
+# GitHub 源安装 dot 命令
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --install
+
+# CNB 国内镜像安装 dot 命令
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --install
+
+# 安装后直接输入 dot 打开交互菜单（或使用 --update / --remove）
+dot
+```
+
+**2. 直接在线一键初始化（GitHub / CNB 源）：**
+
+- 打开交互菜单（不带参数直接运行）：
+```bash
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash
+```
+
+- Fish 全流程初始化（开发 / 桌面推荐）：
 ```bash
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- fish
-```
-
-- Bash (服务器 / 通用推荐)
-```bash
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- bash
-```
-
-**2. CNB 镜像源（国内推荐）：**
-
-- Fish (开发 / 桌面推荐)
-```bash
+# 国内 CNB 镜像：
 curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- fish
 ```
 
-- Bash (服务器 / 通用推荐)
+- Bash 全流程初始化（服务器 / 通用推荐）：
 ```bash
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- bash
+# 国内 CNB 镜像：
 curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- bash
 ```
 
-#### 方法二：通过参数指定（推荐）
-
-克隆仓库后运行：
+#### 方法二：克隆仓库本地运行
 
 ```bash
 git clone https://github.com/eallion/dotfiles.git && cd dotfiles
 ```
 
-- 安装 Fish 配置
 ```bash
-./install.sh fish
+./install.sh              # 打开 dot 交互菜单
+./install.sh --install    # 安装全局命令 dot (/usr/local/bin/dot)
+./install.sh fish         # 直接执行 Fish 完整初始化流程
+./install.sh bash         # 直接执行 Bash 完整初始化流程
 ```
 
-- 安装 Bash 配置
+#### 按模块单独执行（支持 `curl` 传参 / `dot` / `./install.sh`）
+
+所有模块均支持单独调用或自由组合。若已安装 `dot`，可直接运行 `dot <参数>`；未安装时可通过 `curl ... | bash -s -- <参数>` 传参执行：
+
+- 常见 `curl` 在线传参列表（国内环境可将链接替换为 CNB 源 `https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh`）：
 ```bash
-./install.sh bash
-```
-
-#### 按模块单独执行（支持组合参数）
-
-如果不想走完整流程，只想单独配置或更新某几项功能，支持直接通过 `curl` 管道传参（`bash -s -- ...`）或本地 `./install.sh` 执行。
-
-- 常见 `curl` 在线传参列表（以下示例默认使用 GitHub 源；国内环境可将链接替换为 CNB 源 `https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh`）：
-```bash
-# 基础与维护
+# 菜单与 dot 命令管理
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --help                    # 查看全部支持参数
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --user                    # 检查/创建普通用户与 sudo 免密
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --tools                   # 安装基础工具与现代 CLI 工具
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --install                 # 安装 /usr/local/bin/dot
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --update                  # 升级 /usr/local/bin/dot
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --remove                  # 卸载 /usr/local/bin/dot
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --user                    # 用户创建/切换与 sudo 免密配置
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --rollback                # 从最新备份恢复配置
 
-# Shell 与终端美化
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --bash                    # 仅跑 Bash 配置段 (OMB + 工具 + 配置)
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fish                    # 仅跑 Fish 配置段 (Fish + 工具 + 配置 + Fisher)
+# 软件包、Shell 与终端美化
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --apt                     # 统一 APT 软件包安装分支
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --bash-aliases            # 仅更新 ~/.aliases
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fish-aliases            # 仅更新 ~/.config/fish/functions/aliases.fish
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --backup --bash-config     # 备份后更新 Bash 配置 (.bashrc / .aliases)
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --backup --fish-config     # 备份后更新 Fish 配置 (config.fish / aliases.fish)
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --bash                    # 仅跑 Bash 配置段 (OMB + CLI 工具 + Bash 配置)
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fish                    # 仅跑 Fish 配置段 (Fish + CLI 工具 + Fish 配置 + Fisher)
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --starship                # 仅安装/更新 Starship 并配置主题
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fonts                   # 安装编程字体 (JetBrains Maple Mono / JetBrains Mono / OpenMono 等，Nerd 可选)
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --git                     # 仅配置 .gitconfig
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --ghostty                 # 仅安装 Ghostty 配置
 
@@ -78,42 +89,34 @@ curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | ba
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --ufw                     # 仅安装与配置 UFW 防火墙
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --fail2ban                # 仅安装与配置 Fail2ban
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --ssh --ufw --fail2ban    # 组合配置 SSH + UFW + Fail2ban
-curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --docker                  # 仅安装 Docker 与配置 daemon.json
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --docker                  # 安装 Docker (可选官方/清华/阿里/腾讯源) 与配置 daemon.json
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --docker --ufw-docker     # 安装 Docker 并配置 ufw-docker 规则
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --mise                    # 仅安装 Mise（及可选 Node.js / pnpm）
 curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --deb-get                 # 仅安装与配置 deb-get
 
-# 国内 CNB 源与 GitHub 加速传参示例
+# 国内 CNB 源与 GitHub 代理传参示例
 curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --fail2ban
-curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --starship --gh-proxy https://github.eallion.com/
-```
-
-- 本地仓库等效传参：
-```bash
-./install.sh --fail2ban
-./install.sh --docker --ufw-docker
-./install.sh --help
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --starship --gh-proxy https://axisnow.gh-proxy.org/
 ```
 
 | 参数 | 说明 |
 |------|------|
-| `--ssh` | 仅配置 SSH 服务（端口、登录安全策略与公钥） |
-| `--ufw` | 仅安装与配置 UFW 防火墙 |
-| `--ufw-docker` | 仅安装与配置 `ufw-docker` 规则 |
-| `--fail2ban` | 仅安装与配置 Fail2ban |
-| `--docker` | 仅安装 Docker、配置 `docker` 用户组与 `/etc/docker/daemon.json`（默认加速可选 `https://docker.eallion.com`） |
-| `--starship` | 仅安装/更新 Starship 并配置主题 Preset |
-| `--fonts` | 仅安装 JetBrains Maple Mono 字体 |
+| `--install` / `--update` | 安装或升级全局命令 `/usr/local/bin/dot` |
+| `--remove` / `--uninstall` | 卸载 `/usr/local/bin/dot`（保留所有个人配置与备份） |
+| `--menu` / `--all` | 强制进入交互菜单，或显式执行新机器完整初始化全流程 |
+| `--apt` / `--tools` | 统一 APT 软件包安装分支（基础工具 + Fish + 现代 CLI 工具） |
+| `--basic-tools` / `--cli-tools` | 仅安装基础工具或仅安装当前目标 Shell 现代 CLI 工具 |
+| `--bash-aliases` / `--fish-aliases` / `--aliases` | 仅更新 Bash、Fish 或当前目标 Shell 的 Aliases 文件 |
 | `--bash` / `--fish` | 仅运行 Bash 或 Fish 配置段（不含 Docker/SSH/安全服务） |
 | `--bash-config` / `--fish-config` / `--shell-config` | 仅安装对应 Shell 配置文件 |
 | `--omb` / `--fisher` | 仅安装 Oh My Bash 或 Fisher 及插件 |
-| `--basic-tools` / `--cli-tools` / `--tools` | 仅安装基础工具、现代 CLI 工具或两者 |
-| `--mise` | 仅安装与配置 Mise（及可选 Node.js / pnpm） |
-| `--deb-get` | 仅安装与配置 `deb-get` |
-| `--apt-modernize` | 仅执行 APT 软件源 DEB822 (`.sources`) 转换与 `i386` 修复 |
+| `--starship` / `--fonts` | 仅配置 Starship 主题，或安装多款常见编程字体（可选 Nerd 版） |
 | `--git` / `--ghostty` | 仅安装并配置 `.gitconfig` 或 Ghostty 配置 |
-| `--user` / `--backup` | 仅检查/创建用户与 `sudo` 免密，或仅备份现有配置文件 |
-| `--gh-proxy <URL>` | 预设 GitHub 加速前缀（传入 `none` 表示直连，默认节点第 1 项为 `https://github.eallion.com/`） |
+| `--mise` / `--deb-get` / `--apt-modernize` | 仅配置 Mise、deb-get 或 APT DEB822 (`.sources`) 源转换 |
+| `--docker` | 安装 Docker（官方 / 清华 / 阿里 / 腾讯源）并询问配置 `docker.eallion.com` 与禁用 IPv6 |
+| `--ssh` / `--ufw` / `--ufw-docker` / `--fail2ban` | 分别配置 SSH、UFW 防火墙、`ufw-docker` 与 Fail2ban |
+| `--user` / `--backup` | 检查/创建/切换用户与 `sudo` 免密，或仅备份现有配置文件 |
+| `--gh-proxy <URL>` | 预设 GitHub 加速前缀（传入 `none` 直连；交互模式下询问启用且不强制内网节点） |
 | `--raw-base <URL>` | 预设在线下载源（支持 URL、`github`、`cnb`） |
 | `-h` / `--help` | 查看完整参数说明 |
 
@@ -189,11 +192,11 @@ source ~/.bashrc
 > https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono
 
 ```bash
-wget https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/releases/latest/download/JetBrainsMapleMono-NF-XX-XX.zip
-unzip JetBrainsMapleMono-NF-XX-XX.zip
-mkdir -p ~/.fonts
-mv *.ttf ~/.fonts/
-rm JetBrainsMapleMono-NF-XX-XX.zip LICENSE.txt
+wget https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/releases/latest/download/JetBrainsMapleMono-NF-XX-XX-XX.zip
+unzip JetBrainsMapleMono-NF-XX-XX-XX.zip
+mkdir -p ~/.local/share/fonts
+mv *.ttf ~/.local/share/fonts/
+rm JetBrainsMapleMono-NF-XX-XX-XX.zip LICENSE.txt
 fc-cache -f -v
 ```
 
