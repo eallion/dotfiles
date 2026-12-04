@@ -4,51 +4,23 @@
 # 用法: curl -sSL https://s.e5n.cc/dotfiles | bash
 #       curl -sSL https://s.e5n.cc/dotfiles | bash -s -- bash
 #       curl -sSL https://s.e5n.cc/dotfiles | bash -s -- fish
+#       curl -sSL https://s.e5n.cc/dotfiles | bash -s -- --fail2ban
+#       curl -sSL https://s.e5n.cc/dotfiles | bash -s -- --ssh --ufw --fail2ban
 #
-# 此脚本从网络下载 setup.sh 并执行，安装模式自动为在线模式
+# 此脚本从网络下载 setup.sh 并透传所有参数执行，安装模式自动为在线模式
 #
 
-SHELL_TYPE=""
-PROFILE=""
-
-for arg in "$@"; do
-    case "$arg" in
-        bash|fish)
-            SHELL_TYPE="$arg"
-            ;;
-        --minimal|minimal|--full|full|--server|server|--desktop|desktop)
-            PROFILE="$arg"
-            ;;
-        *)
-            echo "❌ 错误: 未知参数 '$arg'"
-            echo "支持的 Shell: bash, fish"
-            echo "支持的模式: --minimal, --full, --server, --desktop"
-            echo "用法: $0 [bash|fish] [--minimal|--full|--server|--desktop]"
-            exit 1
-            ;;
-    esac
-done
-
-echo "=== 在线安装模式 ==="
-if [[ -n "$SHELL_TYPE" ]]; then
-    echo "Shell 类型: $SHELL_TYPE"
-else
-    echo "Shell 类型: 交互选择 / 自动检测"
-fi
-[[ -n "$PROFILE" ]] && echo "安装配置: $PROFILE"
-echo "------------------------------"
-
-# 下载 setup.sh 到临时文件
 TEMP_SETUP=$(mktemp)
 trap "rm -f $TEMP_SETUP" EXIT
 
 echo "▶ 正在下载配置脚本..."
-curl -sSL "https://raw.githubusercontent.com/eallion/dotfiles/refs/heads/main/setup.sh" -o "$TEMP_SETUP"
+if ! curl -fsSL --connect-timeout 5 -m 15 "https://raw.githubusercontent.com/eallion/dotfiles/refs/heads/main/setup.sh" -o "$TEMP_SETUP" 2>/dev/null; then
+    curl -fsSL --connect-timeout 5 -m 15 "https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh" -o "$TEMP_SETUP" 2>/dev/null || true
+fi
 
 if [[ ! -s "$TEMP_SETUP" ]]; then
     echo "❌ 错误: 无法下载 setup.sh"
     exit 1
 fi
 
-# 执行下载的 setup.sh，不传递第二个参数（表示在线模式）
-bash "$TEMP_SETUP" "$SHELL_TYPE" "" "$PROFILE"
+bash "$TEMP_SETUP" "$@"

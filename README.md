@@ -108,37 +108,50 @@ curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.config/fish/config.
 curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/.bashrc -o ~/.bashrc && source ~/.bashrc
 ```
 
-#### 安装模式
+#### 按模块单独执行（支持组合参数）
 
-可以通过第二个参数指定安装模式，自动化安装流程：
+如果不想走完整流程，只想单独配置某一项或几项功能（如仅配置 `fail2ban`、`ssh`、`docker` 或 `starship`），可直接传入对应参数：
 
-- 最小模式（仅安装 Shell 配置，跳过所有工具安装）
+- 在线单独配置（支持 GitHub 与 CNB 源）：
 ```bash
-./install.sh bash --minimal
+# 仅安装与配置 Fail2ban
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --fail2ban
+
+# 组合配置 SSH + UFW + Fail2ban
+curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --ssh --ufw --fail2ban
+
+# 仅安装与配置 Starship
+curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --starship
 ```
 
-- 完整模式（安装所有工具和配置，无需交互）
+- 本地单独配置：
 ```bash
-./install.sh fish --full
+./install.sh --fail2ban
+./install.sh --docker --ufw-docker
+./install.sh --help
 ```
 
-- 服务器模式（安装服务器常用工具，跳过 GUI 相关）
-```bash
-./install.sh bash --server
-```
-
-- 桌面模式（安装完整工具链 + 字体，适合开发环境）
-```bash
-./install.sh fish --desktop
-```
-
-| 模式 | 基础工具 | CLI 工具 | Starship | 字体 | 交互 |
-|------|----------|----------|----------|------|------|
-| `--minimal` | ❌ | ❌ | ❌ | ❌ | 无 |
-| `--full` | ✅ 全部 | ✅ 全部 | ✅ | ✅ | 无 |
-| `--server` | ✅ 基础 | ✅ 交互 | ✅ | ❌ | 部分 |
-| `--desktop` | ✅ 全部 | ✅ 全部 | ✅ | ✅ | 无 |
-| 不指定 | 交互选择 | 交互选择 | 交互选择 | 交互选择 | 完全交互 |
+| 参数 | 说明 |
+|------|------|
+| `--ssh` | 仅配置 SSH 服务（端口、登录安全策略与公钥） |
+| `--ufw` | 仅安装与配置 UFW 防火墙 |
+| `--ufw-docker` | 仅安装与配置 `ufw-docker` 规则 |
+| `--fail2ban` | 仅安装与配置 Fail2ban |
+| `--docker` | 仅安装 Docker、配置 `docker` 用户组与 `/etc/docker/daemon.json`（默认加速可选 `https://docker.eallion.com`） |
+| `--starship` | 仅安装/更新 Starship 并配置主题 Preset |
+| `--fonts` | 仅安装 JetBrains Maple Mono 字体 |
+| `--bash` / `--fish` | 仅运行 Bash 或 Fish 配置段（不含 Docker/SSH/安全服务） |
+| `--bash-config` / `--fish-config` / `--shell-config` | 仅安装对应 Shell 配置文件 |
+| `--omb` / `--fisher` | 仅安装 Oh My Bash 或 Fisher 及插件 |
+| `--basic-tools` / `--cli-tools` / `--tools` | 仅安装基础工具、现代 CLI 工具或两者 |
+| `--mise` | 仅安装与配置 Mise（及可选 Node.js / pnpm） |
+| `--deb-get` | 仅安装与配置 `deb-get` |
+| `--apt-modernize` | 仅执行 APT 软件源 DEB822 (`.sources`) 转换与 `i386` 修复 |
+| `--git` / `--ghostty` | 仅安装并配置 `.gitconfig` 或 Ghostty 配置 |
+| `--user` / `--backup` | 仅检查/创建用户与 `sudo` 免密，或仅备份现有配置文件 |
+| `--gh-proxy <URL>` | 预设 GitHub 加速前缀（传入 `none` 表示直连，默认节点第 1 项为 `https://github.eallion.com/`） |
+| `--raw-base <URL>` | 预设在线下载源（支持 URL、`github`、`cnb`） |
+| `-h` / `--help` | 查看完整参数说明 |
 
 #### 回滚配置
 

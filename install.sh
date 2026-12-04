@@ -2,47 +2,12 @@
 #
 # 本地安装脚本入口点
 # 注意：本脚本专为 Debian / Ubuntu (Deb 系) 系统设计，仅支持 Deb 系 Linux 发行版
-# 用法: ./install.sh [bash|fish]
+# 用法: ./install.sh [bash|fish] [模块参数...] [选项...]
+#       ./install.sh --help
 #       ./install.sh --rollback
 #       ./install.sh --clean-backup
 #
 
-# 回滚模式
-if [[ "$1" == "--rollback" || "$1" == "-r" ]]; then
-    SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-    exec bash "$SCRIPT_DIR/setup.sh" --rollback
-fi
-
-# 清除备份模式
-if [[ "$1" == "--clean-backup" || "$1" == "-c" ]]; then
-    SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-    exec bash "$SCRIPT_DIR/setup.sh" --clean-backup
-fi
-
-SHELL_TYPE=""
-
-for arg in "$@"; do
-    case "$arg" in
-        bash|fish)
-            SHELL_TYPE="$arg"
-            ;;
-        *)
-            echo "❌ 错误: 未知参数 '$arg'"
-            echo "支持的 Shell: bash, fish"
-            echo "用法: $0 [bash|fish]"
-            exit 1
-            ;;
-    esac
-done
-
-echo "=== 本地安装模式 ==="
-if [[ -n "$SHELL_TYPE" ]]; then
-    echo "Shell 类型: $SHELL_TYPE"
-else
-    echo "Shell 类型: 交互选择 / 自动检测"
-fi
-echo "------------------------------"
-
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
-exec bash "$SCRIPT_DIR/setup.sh" "$SHELL_TYPE" "local"
+exec bash "$SCRIPT_DIR/setup.sh" --local "$@"

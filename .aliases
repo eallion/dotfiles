@@ -55,10 +55,13 @@ alias ls='ls --color=auto'
 alias lt='find . -maxdepth 2 -type d'
 alias lx='ls -lAh'
 
-alias ...='../..'
-alias ....='../../..'
-alias .....='../../../..'
-alias ......='../../../../..'
+alias ..='cd ..'
+alias ...='cd ../..'
+alias ....='cd ../../..'
+
+alias 。。='cd ..'
+alias 。。。='cd ../..'
+alias 。。。。='cd ../../..'
 
 alias -- -='cd -'
 alias 1='cd -1'
@@ -281,7 +284,7 @@ EOF
     fi
 
     local final_args=()
-    if [[ "$show_all" == true && "$has_a" == false ]]; then
+    if [[ "$show_all" == true && "$has_all" == false ]]; then
         final_args+=(-a)
     fi
     if [[ "$filter_exited" == true ]]; then
