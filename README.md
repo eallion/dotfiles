@@ -47,11 +47,8 @@ curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash
 #### 方法二：克隆仓库本地运行
 
 ```bash
-git clone --recurse-submodules https://github.com/eallion/dotfiles.git && cd dotfiles
+git clone https://github.com/eallion/dotfiles.git && cd dotfiles
 ./install.sh
-
-# 若克隆时未加 --recurse-submodules，或需同步更新 submodule：
-git submodule update --init --recursive
 ```
 
 如需同时安装全局命令：
@@ -64,10 +61,9 @@ git submodule update --init --recursive
 
 运行 `dot` 或 `./install.sh` 后，会依次引导：
 1. **用户与权限检查**：若以 `root` 运行，可选择创建新用户、切换到已有普通用户或继续以 `root` 运行（密码、`sudo` 组、`NOPASSWD` 免密与是否继续拉起 `dot` 均可自由选择）。
-2. **来源模式选择**：可选择保持远程在线拉取，或将仓库 `clone` 到本地目录后使用。
-3. **目标 Shell 选择**：先选择配置 `fish` 或 `bash`（选 `fish` 时自动检测并安装），随后进入分类管理菜单，支持一键首次全流程初始化或按需进入单项/聚合分支。
+2. **来源模式与目标 Shell（首次引导并自动保存）**：首次运行选择配置来源（远程在线 / 本地克隆）与目标 Shell（`fish` / `bash`）后，会自动保存至 `~/.config/dotfiles/config`，后续再次运行 `dot` 将直接沿用默认选择进入主菜单；如需变更，可随时在主菜单 `[2]` 与 `[14]` 中修改。
 
-配置文件备份保存在 `~/.config/dotfiles/` 目录下（按时间戳归档）；可在交互菜单的「配置文件备份与回滚」分支中创建备份、从最新备份恢复或清除历史备份。
+配置文件备份与偏好保存在 `~/.config/dotfiles/` 目录下（备份按时间戳子目录归档）；可在交互菜单的「配置文件备份与回滚」分支中创建备份、从最新备份恢复或清除历史备份。
 
 #### 功能特性
 
@@ -78,7 +74,7 @@ git submodule update --init --recursive
 - **安全防护**：`mv`/`cp`/`rm` 增加安全提示，`rm` 自动关联 `trash-cli`。
 - sudo 免密码配置 (可选)。
 - 安装 [Starship](https://starship.rs/) 及 [Gruvbox Rainbow Preset](https://starship.rs/presets/gruvbox-rainbow)。
-- 支持安装与配置 **Rime / Fcitx5-Rime / IBus-Rime** 输入法：可选五笔·拼音 (`wubi_pinyin`)、五笔 86 (`wubi86`)、袖珍拼音、朙月拼音、双拼与雾凇拼音，已集成 [`eallion/rime`](https://github.com/eallion/rime) submodule（`rime/`）并保留内置通用模板回退。
+- 支持安装与配置 **Rime / Fcitx5-Rime / IBus-Rime** 输入法：可选五笔·拼音 (`wubi_pinyin`)、五笔 86 (`wubi86`)、袖珍拼音、朙月拼音、双拼与雾凇拼音，支持从 [`eallion/rime`](https://github.com/eallion/rime) 在线拉取同步或使用内置通用模板。
 - 可选安装 Git 配置。
 
 **Bash 特性 (Server)：**

@@ -11,6 +11,7 @@ fi
 
 DOT_BIN_PATH="/usr/local/bin/dot"
 DOTFILES_STATE_DIR="$HOME/.config/dotfiles"
+DOTFILES_CONFIG_FILE="$DOTFILES_STATE_DIR/config"
 DOTFILES_REPO_FILE="$DOTFILES_STATE_DIR/repo"
 DOTFILES_DEFAULT_CLONE_DIR="$HOME/.local/share/dotfiles"
 GH_MAIN_RAW="https://raw.githubusercontent.com/eallion/dotfiles/main"
@@ -18,7 +19,6 @@ CNB_MAIN_RAW="https://cnb.cool/eallion/dotfiles/-/git/raw/main"
 GH_REPO_URL="https://github.com/eallion/dotfiles.git"
 CNB_REPO_URL="https://cnb.cool/eallion/dotfiles.git"
 RIME_REPO_URL="https://github.com/eallion/rime.git"
-RIME_DEFAULT_CLONE_DIR="$HOME/.local/share/rime"
 
 TEMP_FILES=()
 cleanup_temp() {
@@ -305,35 +305,53 @@ is_valid_repo_dir() {
     [[ -n "$d" && -f "$d/setup.sh" && -f "$d/.aliases" && -d "$d/.config" ]]
 }
 
-_sync_repo_submodules() {
-    local repo_dir="$1"
-    local remote_latest="${2:-false}"
-    [[ -n "$repo_dir" && -f "$repo_dir/.gitmodules" && -d "$repo_dir/.git" ]] || return 0
-    command -v git &>/dev/null || return 0
+SAVED_SOURCE_MODE=""
+SAVED_LOCAL_REPO=""
+SAVED_TARGET_SHELL=""
+PREFS_LOADED=false
 
-    local sub_args=("submodule" "update" "--init" "--recursive")
-    [[ "$remote_latest" == true ]] && sub_args+=("--remote")
-
-    GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" submodule sync --recursive >/dev/null 2>&1 || true
-
-    if [[ -n "$GH_PROXY" ]]; then
-        if GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" -c "url.${GH_PROXY}https://github.com/.insteadOf=https://github.com/" "${sub_args[@]}"; then
-            return 0
-        fi
-        echo "⚠ 通过加速节点更新 Submodule 失败，尝试直连 GitHub..." >&2
-    fi
-
-    if GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" "${sub_args[@]}"; then
-        return 0
-    fi
-    return 1
+load_dot_preferences() {
+    [[ "$PREFS_LOADED" == true ]] && return 0
+    PREFS_LOADED=true
+    [[ -f "$DOTFILES_CONFIG_FILE" ]] || return 0
+    local line k v
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
+        k="${line%%=*}"
+        v="${line#*=}"
+        v="${v%\"}"
+        v="${v#\"}"
+        case "$k" in
+            SOURCE_MODE) SAVED_SOURCE_MODE="$v" ;;
+            LOCAL_REPO) SAVED_LOCAL_REPO="$v" ;;
+            TARGET_SHELL) SAVED_TARGET_SHELL="$v" ;;
+        esac
+    done < "$DOTFILES_CONFIG_FILE"
 }
 
-_repo_has_uninitialized_submodules() {
-    local repo_dir="$1"
-    [[ -n "$repo_dir" && -f "$repo_dir/.gitmodules" && -d "$repo_dir/.git" ]] || return 1
-    command -v git &>/dev/null || return 1
-    git -C "$repo_dir" submodule status 2>/dev/null | grep -q '^-'
+save_dot_preferences() {
+    local mode_to_save="${1:-${SAVED_SOURCE_MODE:-$INSTALL_MODE}}"
+    local repo_to_save="${2:-${SAVED_LOCAL_REPO:-}}"
+    local shell_to_save="${3:-${INSTALL_SHELL:-$SAVED_TARGET_SHELL}}"
+
+    if [[ "$mode_to_save" == "local" ]]; then
+        [[ -z "$repo_to_save" && -n "$DOTFILES_DIR" ]] && repo_to_save="$DOTFILES_DIR"
+    else
+        repo_to_save=""
+    fi
+
+    SAVED_SOURCE_MODE="$mode_to_save"
+    SAVED_LOCAL_REPO="$repo_to_save"
+    SAVED_TARGET_SHELL="$shell_to_save"
+    PREFS_LOADED=true
+
+    mkdir -p "$DOTFILES_STATE_DIR"
+    {
+        echo "# dot 默认交互配置（可在管理菜单 [2] 与 [14] 中修改）"
+        printf 'SOURCE_MODE="%s"\n' "$SAVED_SOURCE_MODE"
+        printf 'LOCAL_REPO="%s"\n' "$SAVED_LOCAL_REPO"
+        printf 'TARGET_SHELL="%s"\n' "$SAVED_TARGET_SHELL"
+    } > "$DOTFILES_CONFIG_FILE"
 }
 
 if is_valid_repo_dir "$SCRIPT_DIR"; then
@@ -429,67 +447,47 @@ ensure_online_raw_base() {
 }
 
 select_source_mode() {
-    if [[ "$SOURCE_PROMPTED" == true ]]; then
-        return 0
-    fi
-    SOURCE_PROMPTED=true
+    local force_reselect="${1:-false}"
+    load_dot_preferences
 
-    if [[ "$INSTALL_MODE" == "local" ]]; then
-        if _repo_has_uninitialized_submodules "$DOTFILES_DIR"; then
-            echo "------------------------------"
-            echo "ℹ 检测到当前本地仓库存在尚未初始化的 Submodule (如 rime)。"
-            printf "是否立即执行 git submodule update --init --recursive 补全? (Y/n) "
-            local init_local_sub="Y"
-            if read init_local_sub < /dev/tty 2>/dev/null; then :; else init_local_sub="Y"; echo ""; fi
-            [[ -z "$init_local_sub" ]] && init_local_sub="Y"
-            if [[ "$init_local_sub" =~ ^[Yy]$ ]]; then
-                _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 初始化未完成，可稍后在菜单中设置代理后重试。"
-            fi
+    if [[ "$force_reselect" != true ]]; then
+        if [[ "$SOURCE_PROMPTED" == true ]]; then
+            return 0
         fi
-        return 0
-    fi
+        SOURCE_PROMPTED=true
 
-    if [[ -f "$DOTFILES_REPO_FILE" ]]; then
-        local remembered_repo
-        remembered_repo=$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)
-        if is_valid_repo_dir "$remembered_repo"; then
-            echo "------------------------------"
-            echo "ℹ 检测到已本地 clone 的 dotfiles 仓库: $remembered_repo"
-            printf "是否使用该本地仓库进行配置 (输入 n 则保持远程在线拉取)? (Y/n) "
-            local use_saved="Y"
-            if read use_saved < /dev/tty 2>/dev/null; then :; else use_saved="Y"; echo ""; fi
-            [[ -z "$use_saved" ]] && use_saved="Y"
-            if [[ "$use_saved" =~ ^[Yy]$ ]]; then
+        if [[ "$INSTALL_MODE" == "local" ]]; then
+            echo "✔ 使用当前本地仓库: $DOTFILES_DIR"
+            return 0
+        fi
+
+        if [[ "$SAVED_SOURCE_MODE" == "local" ]]; then
+            local saved_repo_path="${SAVED_LOCAL_REPO:-$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)}"
+            if is_valid_repo_dir "$saved_repo_path"; then
                 INSTALL_MODE="local"
-                DOTFILES_DIR="$remembered_repo"
-                if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
-                    printf "是否先执行 git pull 同步本地仓库与 Submodule 最新改动? (y/N) "
-                    local pull_saved="N"
-                    if read pull_saved < /dev/tty 2>/dev/null; then :; else pull_saved="N"; echo ""; fi
-                    if [[ "$pull_saved" =~ ^[Yy]$ ]]; then
-                        git -C "$DOTFILES_DIR" pull --ff-only || echo "⚠ git pull 同步失败，将继续使用当前本地文件。"
-                        _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 更新未完成，将继续使用当前文件。"
-                    elif _repo_has_uninitialized_submodules "$DOTFILES_DIR"; then
-                        printf "检测到未初始化的 Submodule，是否立即初始化? (Y/n) "
-                        local init_saved_sub="Y"
-                        if read init_saved_sub < /dev/tty 2>/dev/null; then :; else init_saved_sub="Y"; echo ""; fi
-                        [[ -z "$init_saved_sub" ]] && init_saved_sub="Y"
-                        if [[ "$init_saved_sub" =~ ^[Yy]$ ]]; then
-                            _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 初始化未完成。"
-                        fi
-                    fi
-                fi
-                echo "✔ 已切换为本地仓库模式: $DOTFILES_DIR"
+                DOTFILES_DIR="$saved_repo_path"
+                echo "✔ 已加载配置来源: 本地仓库 ($DOTFILES_DIR，可在 [14] 修改)"
                 return 0
+            else
+                echo "⚠ 已保存的本地仓库目录无效或已不存在 ($saved_repo_path)，请重新选择配置来源。"
             fi
+        elif [[ "$SAVED_SOURCE_MODE" == "online" ]]; then
+            INSTALL_MODE="online"
+            DOTFILES_DIR=""
+            echo "✔ 已加载配置来源: 远程在线模式 (可在 [14] 修改)"
+            return 0
         fi
     fi
 
     echo "------------------------------"
     echo "=== 配置源文件获取方式 ==="
-    echo "▶ 当前未检测到本地仓库，请选择配置来源："
+    if [[ "$force_reselect" == true ]]; then
+        echo "当前来源: $( [[ "$INSTALL_MODE" == "local" ]] && echo "本地仓库 ($DOTFILES_DIR)" || echo "远程在线模式" )"
+    else
+        echo "▶ 初次使用未检测到已保存配置，请选择默认配置来源："
+    fi
     echo "   1) 保持使用远程在线模式 (按需拉取，不保留本地仓库，默认)"
-    echo "   2) 将 dotfiles 仓库 clone 到本地后使用 (方便长期维护与离线查看)"
+    echo "   2) 将 dotfiles 仓库 clone 到本地后使用 (或指定已存在本地仓库)"
     printf "请输入序号 (1-2，默认 1): "
 
     local src_choice="1"
@@ -497,6 +495,37 @@ select_source_mode() {
     [[ -z "$src_choice" ]] && src_choice="1"
 
     if [[ "$src_choice" == "2" ]]; then
+        local existing_repo=""
+        local cand_repo
+        for cand_repo in "${SAVED_LOCAL_REPO:-}" "$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)" "$DOTFILES_DEFAULT_CLONE_DIR"; do
+            if is_valid_repo_dir "$cand_repo"; then
+                existing_repo="$cand_repo"
+                break
+            fi
+        done
+
+        if [[ -n "$existing_repo" ]]; then
+            printf "检测到已有本地 dotfiles 仓库 (%s)，是否直接使用? (Y/n) " "$existing_repo"
+            local use_existing="Y"
+            if read use_existing < /dev/tty 2>/dev/null; then :; else use_existing="Y"; echo ""; fi
+            [[ -z "$use_existing" ]] && use_existing="Y"
+            if [[ "$use_existing" =~ ^[Yy]$ ]]; then
+                INSTALL_MODE="local"
+                DOTFILES_DIR="$existing_repo"
+                if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
+                    printf "是否先执行 git pull 同步最新改动? (y/N) "
+                    local pull_existing="N"
+                    if read pull_existing < /dev/tty 2>/dev/null; then :; else pull_existing="N"; echo ""; fi
+                    if [[ "$pull_existing" =~ ^[Yy]$ ]]; then
+                        git -C "$DOTFILES_DIR" pull --ff-only || echo "⚠ git pull 同步失败，将继续使用当前本地文件。"
+                    fi
+                fi
+                save_dot_preferences "local" "$DOTFILES_DIR" "$INSTALL_SHELL"
+                echo "✔ 已保存配置来源: 本地仓库 ($DOTFILES_DIR)"
+                return 0
+            fi
+        fi
+
         ensure_cmd git || return 0
         ensure_cmd curl || true
 
@@ -542,8 +571,11 @@ select_source_mode() {
             DOTFILES_DIR="$clone_dir"
             mkdir -p "$DOTFILES_STATE_DIR"
             printf '%s\n' "$clone_dir" > "$DOTFILES_REPO_FILE"
+            save_dot_preferences "local" "$DOTFILES_DIR" "$INSTALL_SHELL"
         elif [[ -e "$clone_dir" ]] && [[ -n "$(ls -A "$clone_dir" 2>/dev/null || true)" ]]; then
-            echo "⚠ 目标目录非空且不是 dotfiles 仓库 ($clone_dir)，将回退为远程在线模式。"
+            echo "⚠ 目标目录非空且不是 dotfiles 仓库 ($clone_dir)，将使用远程在线模式。"
+            INSTALL_MODE="online"
+            DOTFILES_DIR=""
             ensure_cmd curl || true
         else
             mkdir -p "$(dirname "$clone_dir")"
@@ -563,19 +595,22 @@ select_source_mode() {
                 DOTFILES_DIR="$clone_dir"
                 mkdir -p "$DOTFILES_STATE_DIR"
                 printf '%s\n' "$clone_dir" > "$DOTFILES_REPO_FILE"
-                if [[ -f "$clone_dir/.gitmodules" ]]; then
-                    echo "▶ 正在初始化 Git Submodule (rime)..."
-                    _sync_repo_submodules "$clone_dir" || echo "⚠ Submodule 初始化未完成，配置 Rime 时可重新拉取。"
-                fi
-                echo "✔ 仓库 clone 成功，后续配置将直接使用本地文件: $DOTFILES_DIR"
+                save_dot_preferences "local" "$DOTFILES_DIR" "$INSTALL_SHELL"
+                echo "✔ 仓库 clone 成功并已保存为默认本地来源: $DOTFILES_DIR"
             else
-                echo "⚠ git clone 失败，自动回退为远程在线模式。"
+                echo "⚠ git clone 失败，本次将使用远程在线模式。"
+                INSTALL_MODE="online"
+                DOTFILES_DIR=""
                 ensure_cmd curl || true
             fi
         fi
     else
+        INSTALL_MODE="online"
+        DOTFILES_DIR=""
+        ONLINE_RAW_BASE_URL=""
         ensure_cmd curl || true
-        echo "✔ 已选择保持远程在线模式。"
+        save_dot_preferences "online" "" "$INSTALL_SHELL"
+        echo "✔ 已选择并保存默认配置来源: 远程在线模式"
     fi
 }
 
@@ -1532,8 +1567,16 @@ detect_caller_shell() {
 
 select_target_shell() {
     local force_reselect="${1:-false}"
-    if [[ "$force_reselect" != true && -n "$INSTALL_SHELL" ]]; then
-        return 0
+    load_dot_preferences
+
+    if [[ "$force_reselect" != true ]]; then
+        if [[ "$SAVED_TARGET_SHELL" == "fish" || "$SAVED_TARGET_SHELL" == "bash" ]]; then
+            INSTALL_SHELL="$SAVED_TARGET_SHELL"
+            echo "✔ 已加载目标 Shell: $INSTALL_SHELL (可在 [2] 切换)"
+            return 0
+        elif [[ -n "$INSTALL_SHELL" ]]; then
+            return 0
+        fi
     fi
 
     local default_choice="1"
@@ -1574,6 +1617,9 @@ select_target_shell() {
             esac
             ;;
     esac
+
+    save_dot_preferences "${SAVED_SOURCE_MODE:-$INSTALL_MODE}" "${SAVED_LOCAL_REPO:-$DOTFILES_DIR}" "$INSTALL_SHELL"
+    echo "✔ 已保存目标 Shell: $INSTALL_SHELL"
 }
 
 run_backup() {
@@ -2242,7 +2288,7 @@ run_fish_cli_tools() {
 
 run_fish_aliases() {
     SHELL_RELOAD_HINT=true
-    INSTALL_SHELL="fish"
+    [[ -z "$INSTALL_SHELL" ]] && INSTALL_SHELL="fish"
     mkdir -p "$HOME/.config/fish/functions"
     if get_config_file ".config/fish/functions/aliases.fish" "$HOME/.config/fish/functions/aliases.fish"; then
         if command -v nvim &>/dev/null; then
@@ -2261,7 +2307,7 @@ run_fish_aliases() {
 
 run_fish_config() {
     SHELL_RELOAD_HINT=true
-    INSTALL_SHELL="fish"
+    [[ -z "$INSTALL_SHELL" ]] && INSTALL_SHELL="fish"
     local selected_fish_cfg
     selected_fish_cfg=$(select_tools "Fish 配置文件安装" "ALL" "~/.config/fish/config.fish" "~/.config/fish/functions/aliases.fish" "~/.config/fish/fish_plugins" "~/.login_info.sh" "SKIP")
 
@@ -2434,7 +2480,7 @@ run_bash_cli_tools() {
 
 run_bash_aliases() {
     SHELL_RELOAD_HINT=true
-    INSTALL_SHELL="bash"
+    [[ -z "$INSTALL_SHELL" ]] && INSTALL_SHELL="bash"
     if get_config_file ".aliases" "$HOME/.aliases"; then
         if command -v nvim &>/dev/null; then
             if ! grep -q "alias vim='nvim'" "$HOME/.aliases" 2>/dev/null; then
@@ -2449,7 +2495,7 @@ run_bash_aliases() {
 
 run_bash_config() {
     SHELL_RELOAD_HINT=true
-    INSTALL_SHELL="bash"
+    [[ -z "$INSTALL_SHELL" ]] && INSTALL_SHELL="bash"
     local selected_bash_cfg
     selected_bash_cfg=$(select_tools "Bash 配置文件安装" "ALL" "~/.bashrc" "~/.aliases" "~/.login_info.sh" "SKIP")
 
@@ -2890,7 +2936,7 @@ run_ghostty_config() {
 
 ###
 # Rime / Fcitx5-Rime / IBus-Rime 输入法安装与配置
-# 支持五笔 86 (wubi86)、五笔·拼音 (wubi_pinyin) 等常见码表，优先使用内置 rime submodule (eallion/rime)
+# 支持五笔 86 (wubi86)、五笔·拼音 (wubi_pinyin) 等常见码表，支持从 eallion/rime 在线安装或内置通用模板
 ###
 _backup_rime_target_files() {
     local backup_tag="rime_$(date +%Y%m%d_%H%M%S)"
@@ -2914,36 +2960,6 @@ _backup_rime_target_files() {
 _is_valid_rime_repo_dir() {
     local d="$1"
     [[ -n "$d" && -d "$d/rime" ]] && { [[ -f "$d/rime/default.custom.yaml" ]] || [[ -f "$d/rime/wubi_pinyin.custom.yaml" ]]; }
-}
-
-_locate_rime_submodule_dir() {
-    if [[ "$INSTALL_MODE" != "local" || -z "$DOTFILES_DIR" ]]; then
-        return 1
-    fi
-    local cand
-    for cand in "$DOTFILES_DIR/rime" "$DOTFILES_DIR/.config/rime"; do
-        if _is_valid_rime_repo_dir "$cand"; then
-            echo "$cand"
-            return 0
-        fi
-    done
-
-    if [[ -f "$DOTFILES_DIR/.gitmodules" ]] && grep -q 'rime' "$DOTFILES_DIR/.gitmodules" 2>/dev/null && command -v git &>/dev/null && [[ -d "$DOTFILES_DIR/.git" ]]; then
-        printf "检测到 dotfiles 仓库包含 rime submodule 但尚未初始化，是否立即执行 git submodule update --init? (Y/n) " >&2
-        local init_sub="Y"
-        if read init_sub < /dev/tty 2>/dev/null; then :; else init_sub="Y"; echo "" >&2; fi
-        [[ -z "$init_sub" ]] && init_sub="Y"
-        if [[ "$init_sub" =~ ^[Yy]$ ]]; then
-            _sync_repo_submodules "$DOTFILES_DIR" || true
-            for cand in "$DOTFILES_DIR/rime" "$DOTFILES_DIR/.config/rime"; do
-                if _is_valid_rime_repo_dir "$cand"; then
-                    echo "$cand"
-                    return 0
-                fi
-            done
-        fi
-    fi
-    return 1
 }
 
 _write_rime_default_custom_yaml() {
@@ -3449,94 +3465,65 @@ run_rime_config() {
         "$fcitx5_cfg_dir/config" \
         "$fcitx5_cfg_dir/profile"
 
-    local rime_submodule_dir=""
-    rime_submodule_dir=$(_locate_rime_submodule_dir || true)
-
     local config_source="builtin"
     local external_rime_dir=""
-    if [[ -n "$rime_submodule_dir" ]]; then
-        echo "✔ 检测到仓库内置 rime submodule: $rime_submodule_dir"
-        if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
-            local update_rime_sub="N"
-            printf "是否拉取 rime submodule 的最新远程提交 (git submodule update --remote)? (y/N) "
-            if read update_rime_sub < /dev/tty 2>/dev/null; then :; else update_rime_sub="N"; echo ""; fi
-            if [[ "$update_rime_sub" =~ ^[Yy]$ ]]; then
-                ensure_github_proxy
-                _sync_repo_submodules "$DOTFILES_DIR" true || echo "⚠ rime submodule 远程更新失败，继续使用当前版本。"
-            fi
-        fi
-        config_source="submodule"
-        external_rime_dir="$rime_submodule_dir"
-    else
-        echo "------------------------------"
-        echo "▶ 请选择 Rime / Fcitx5 配置文件来源："
-        echo "   1) 使用 dotfiles 内置通用模板 (立即写入所选码表与终端/IDE 默认英文，推荐)"
-        echo "   2) 从 eallion/rime 仓库或本地目录同步完整配置 (含自定义短语、符号表与调优)"
-        printf "请输入序号 (1-2，默认 1): "
-        local cfg_src_choice="1"
-        if read cfg_src_choice < /dev/tty 2>/dev/null; then :; else cfg_src_choice="1"; echo ""; fi
-        [[ -z "$cfg_src_choice" ]] && cfg_src_choice="1"
 
-        if [[ "$cfg_src_choice" == "2" ]]; then
-            local default_local_rime=""
-            if _is_valid_rime_repo_dir "$RIME_DEFAULT_CLONE_DIR"; then
-                default_local_rime="$RIME_DEFAULT_CLONE_DIR"
-            fi
+    echo "------------------------------"
+    echo "▶ 请选择 Rime / Fcitx5 配置文件来源："
+    echo "   1) 从 eallion/rime 在线拉取安装 (推荐，含自定义短语、符号表、五笔拼音调优与默认英文)"
+    echo "   2) 使用 dotfiles 内置通用模板 (不访问 GitHub，仅写入选中码表、Fcitx5 行为与默认英文)"
+    echo "   3) 从已有本地 rime 目录同步 (如 ~/WorkSpace/rime)"
+    printf "请输入序号 (1-3，默认 1): "
+    local cfg_src_choice="1"
+    if read cfg_src_choice < /dev/tty 2>/dev/null; then :; else cfg_src_choice="1"; echo ""; fi
+    [[ -z "$cfg_src_choice" ]] && cfg_src_choice="1"
 
-            echo "   1) 从 Git 仓库克隆/更新 ($RIME_REPO_URL -> $RIME_DEFAULT_CLONE_DIR)"
-            if [[ -n "$default_local_rime" ]]; then
-                echo "   2) 使用已存在的本地目录 ($default_local_rime)"
-            else
-                echo "   2) 指定已有本地 rime 仓库路径"
-            fi
-            printf "请选择来源方式 (1-2，默认 1): "
-            local rime_fetch_mode="1"
-            if read rime_fetch_mode < /dev/tty 2>/dev/null; then :; else rime_fetch_mode="1"; echo ""; fi
-            [[ -z "$rime_fetch_mode" ]] && rime_fetch_mode="1"
+    case "$cfg_src_choice" in
+        1)
+            ensure_cmd git || true
+            ensure_github_proxy
+            if command -v git &>/dev/null; then
+                local tmp_rime_repo=""
+                tmp_rime_repo=$(mktemp -d)
+                TEMP_FILES+=("$tmp_rime_repo")
+                local clone_rime_url
+                clone_rime_url=$(apply_gh_proxy "$RIME_REPO_URL")
+                echo "▶ 正在在线拉取 eallion/rime 配置 ($clone_rime_url)..."
+                if GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$clone_rime_url" "$tmp_rime_repo/rime" 2>/dev/null; then
+                    :
+                elif [[ "$clone_rime_url" != "$RIME_REPO_URL" ]]; then
+                    echo "⚠ 代理拉取失败，尝试直连 GitHub..."
+                    GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$RIME_REPO_URL" "$tmp_rime_repo/rime" || true
+                fi
 
-            if [[ "$rime_fetch_mode" == "2" ]]; then
-                printf "请输入本地 rime 仓库路径%s: " "$( [[ -n "$default_local_rime" ]] && echo " (默认: $default_local_rime)" || true )"
-                local local_rime_input=""
-                if read local_rime_input < /dev/tty 2>/dev/null; then :; else local_rime_input=""; echo ""; fi
-                local_rime_input="${local_rime_input:-$default_local_rime}"
-                local_rime_input="${local_rime_input/#\~/$HOME}"
-                if _is_valid_rime_repo_dir "$local_rime_input"; then
-                    external_rime_dir="$local_rime_input"
-                    config_source="external"
+                if _is_valid_rime_repo_dir "$tmp_rime_repo/rime"; then
+                    external_rime_dir="$tmp_rime_repo/rime"
+                    config_source="online_repo"
                 else
-                    echo "⚠ 未在 '$local_rime_input' 找到有效 rime 配置目录，将回退使用内置通用模板。"
+                    echo "⚠ 无法在线拉取 eallion/rime 仓库，已回退使用内置通用模板。"
                 fi
             else
-                ensure_cmd git || true
-                ensure_github_proxy
-                if command -v git &>/dev/null; then
-                    if [[ -d "$RIME_DEFAULT_CLONE_DIR/.git" ]]; then
-                        echo "▶ 正在更新本地 rime 仓库 ($RIME_DEFAULT_CLONE_DIR)..."
-                        git -C "$RIME_DEFAULT_CLONE_DIR" pull --ff-only || echo "⚠ git pull 失败，继续使用当前文件。"
-                    else
-                        mkdir -p "$(dirname "$RIME_DEFAULT_CLONE_DIR")"
-                        local clone_rime_url
-                        clone_rime_url=$(apply_gh_proxy "$RIME_REPO_URL")
-                        echo "▶ 正在克隆 $clone_rime_url 到 $RIME_DEFAULT_CLONE_DIR ..."
-                        if ! GIT_TERMINAL_PROMPT=0 git clone "$clone_rime_url" "$RIME_DEFAULT_CLONE_DIR" 2>/dev/null; then
-                            if [[ "$clone_rime_url" != "$RIME_REPO_URL" ]]; then
-                                echo "⚠ 代理克隆失败，尝试直连 GitHub..."
-                                GIT_TERMINAL_PROMPT=0 git clone "$RIME_REPO_URL" "$RIME_DEFAULT_CLONE_DIR" || true
-                            fi
-                        fi
-                    fi
-                fi
-                if _is_valid_rime_repo_dir "$RIME_DEFAULT_CLONE_DIR"; then
-                    external_rime_dir="$RIME_DEFAULT_CLONE_DIR"
-                    config_source="external"
-                else
-                    echo "⚠ 无法拉取 eallion/rime 仓库，请检查网络连通性，已自动回退使用内置通用模板。"
-                fi
+                echo "⚠ git 不可用，已回退使用内置通用模板。"
             fi
-        fi
-    fi
+            ;;
+        3)
+            printf "请输入本地 rime 仓库路径: "
+            local local_rime_input=""
+            if read local_rime_input < /dev/tty 2>/dev/null; then :; else local_rime_input=""; echo ""; fi
+            local_rime_input="${local_rime_input/#\~/$HOME}"
+            if _is_valid_rime_repo_dir "$local_rime_input"; then
+                external_rime_dir="$local_rime_input"
+                config_source="local_repo"
+            else
+                echo "⚠ 未在 '$local_rime_input' 找到有效 rime 配置目录，将回退使用内置通用模板。"
+            fi
+            ;;
+        *)
+            config_source="builtin"
+            ;;
+    esac
 
-    if [[ "$config_source" == "submodule" || "$config_source" == "external" ]] && [[ -n "$external_rime_dir" ]]; then
+    if [[ "$config_source" == "online_repo" || "$config_source" == "local_repo" ]] && [[ -n "$external_rime_dir" ]]; then
         _sync_from_eallion_rime_repo "$external_rime_dir" "$target_rime_dir" "$fcitx5_cfg_dir" "$frontend"
     else
         if [[ "$frontend" == "fcitx5" ]]; then
@@ -4587,15 +4574,6 @@ install_dot_binary() {
     TEMP_FILES+=("$tmp_src")
 
     if [[ -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
-        if _repo_has_uninitialized_submodules "$DOTFILES_DIR"; then
-            printf "检测到本地仓库存在未初始化的 Submodule (如 rime)，是否顺便初始化? (Y/n) "
-            local init_on_install="Y"
-            if read init_on_install < /dev/tty 2>/dev/null; then :; else init_on_install="Y"; echo ""; fi
-            [[ -z "$init_on_install" ]] && init_on_install="Y"
-            if [[ "$init_on_install" =~ ^[Yy]$ ]]; then
-                _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 初始化未完成。"
-            fi
-        fi
         cp -f "$DOTFILES_DIR/setup.sh" "$tmp_src"
         echo "▶ 使用本地仓库源文件: $DOTFILES_DIR/setup.sh"
     elif [[ -f "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]}" != "$DOT_BIN_PATH" && "${BASH_SOURCE[0]}" != /dev/fd/* && "${BASH_SOURCE[0]}" != /proc/* && -s "${BASH_SOURCE[0]}" ]]; then
@@ -4627,12 +4605,11 @@ run_dot_update() {
     local used_local=false
     if [[ -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
         if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
-            printf "检测到当前本地仓库 (%s)，是否先 git pull 并更新 Submodule? (y/N) " "$DOTFILES_DIR"
+            printf "检测到当前本地仓库 (%s)，是否先执行 git pull 同步最新代码? (y/N) " "$DOTFILES_DIR"
             local sync_cur="N"
             if read sync_cur < /dev/tty 2>/dev/null; then :; else sync_cur="N"; echo ""; fi
             if [[ "$sync_cur" =~ ^[Yy]$ ]]; then
                 git -C "$DOTFILES_DIR" pull --ff-only || echo "⚠ git pull 失败，将使用当前本地文件。"
-                _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 更新未完成。"
             fi
         fi
         cp -f "$DOTFILES_DIR/setup.sh" "$tmp_new"
@@ -4641,13 +4618,12 @@ run_dot_update() {
         local saved_repo
         saved_repo=$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)
         if is_valid_repo_dir "$saved_repo" && [[ -d "$saved_repo/.git" ]] && command -v git &>/dev/null; then
-            printf "检测到本地仓库 (%s)，是否先 git pull 并更新 Submodule 后升级 dot? (Y/n) " "$saved_repo"
+            printf "检测到本地仓库 (%s)，是否先 git pull 并从本地仓库升级 dot? (Y/n) " "$saved_repo"
             local sync_local="Y"
             if read sync_local < /dev/tty 2>/dev/null; then :; else sync_local="Y"; echo ""; fi
             [[ -z "$sync_local" ]] && sync_local="Y"
             if [[ "$sync_local" =~ ^[Yy]$ ]]; then
                 git -C "$saved_repo" pull --ff-only || echo "⚠ git pull 失败，将使用当前本地文件或远程源。"
-                _sync_repo_submodules "$saved_repo" || echo "⚠ Submodule 更新未完成。"
                 cp -f "$saved_repo/setup.sh" "$tmp_new"
                 used_local=true
             fi
@@ -5059,17 +5035,31 @@ menu_source_and_proxy() {
         echo "=== 来源模式与网络加速设置 ==="
         echo "   当前来源: $( [[ "$INSTALL_MODE" == "local" ]] && echo "本地仓库 ($DOTFILES_DIR)" || echo "在线远程 (${ONLINE_RAW_BASE_URL:-自动探测})" )"
         echo "   当前 GitHub 代理: ${GH_PROXY:-直连 GitHub}"
-        echo "   1) 重新选择是否 clone 本地仓库 / 切换远程模式"
+        echo "   1) 切换配置来源模式 (远程在线 / 本地仓库，并保存为默认)"
         echo "   2) 重新配置 GitHub 加速代理 (可选，绝不强制内网节点)"
         echo "   3) 手动指定在线 Raw 基础源 (GitHub / CNB / 自定义)"
-        echo "   0) 返回主菜单"
-        printf "请输入序号 (0-3): "
+        if [[ "$INSTALL_MODE" == "local" && -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
+            echo "   4) 执行 git pull 更新当前本地仓库"
+            echo "   0) 返回主菜单"
+            printf "请输入序号 (0-4): "
+        else
+            echo "   0) 返回主菜单"
+            printf "请输入序号 (0-3): "
+        fi
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
-            1) INSTALL_MODE="online"; DOTFILES_DIR=""; SOURCE_PROMPTED=false; select_source_mode; _menu_pause ;;
+            1) select_source_mode true; _menu_pause ;;
             2) GH_PROXY_CONFIGURED=false; select_github_proxy; _menu_pause ;;
             3) ONLINE_RAW_BASE_URL=""; ensure_online_raw_base; _menu_pause ;;
+            4)
+                if [[ "$INSTALL_MODE" == "local" && -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
+                    git -C "$DOTFILES_DIR" pull --ff-only || echo "⚠ git pull 更新失败。"
+                    _menu_pause
+                else
+                    echo "⚠ 无效选项。"
+                fi
+                ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -5078,9 +5068,10 @@ menu_source_and_proxy() {
 
 run_dot_menu() {
     handle_root_and_sudo true false
+    load_dot_preferences
     select_source_mode
     select_target_shell
-    if [[ "$INSTALL_SHELL" == "fish" ]]; then
+    if [[ "$INSTALL_SHELL" == "fish" ]] && ! command -v fish &>/dev/null; then
         ensure_fish_installed false || true
     fi
 
