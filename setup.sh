@@ -17,6 +17,8 @@ GH_MAIN_RAW="https://raw.githubusercontent.com/eallion/dotfiles/main"
 CNB_MAIN_RAW="https://cnb.cool/eallion/dotfiles/-/git/raw/main"
 GH_REPO_URL="https://github.com/eallion/dotfiles.git"
 CNB_REPO_URL="https://cnb.cool/eallion/dotfiles.git"
+RIME_REPO_URL="https://github.com/eallion/rime.git"
+RIME_DEFAULT_CLONE_DIR="$HOME/.local/share/rime"
 
 TEMP_FILES=()
 cleanup_temp() {
@@ -122,6 +124,8 @@ print_help() {
   --install              安装/修复全局命令 dot 至 /usr/local/bin/dot
   --update               升级全局命令 dot 至最新版本
   --remove, --uninstall  卸载 /usr/local/bin/dot（保留个人 dotfiles 与备份）
+  --purge                彻底卸载并清理（清理 dot、状态备份、克隆仓库及可选个人配置；
+                         可独立执行，也可配合 --remove / --uninstall 使用）
   -h, --help             显示本帮助信息并退出
 
 示例:
@@ -129,6 +133,8 @@ print_help() {
   ./install.sh
   dot --update
   dot --remove
+  dot --uninstall --purge
+  dot --purge
   curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash
   curl -fsSL https://raw.githubusercontent.com/eallion/dotfiles/main/setup.sh | bash -s -- --install
   curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash -s -- --install
@@ -228,9 +234,21 @@ run_clean_backup() {
 }
 
 ###
-# 参数解析（仅保留 dot 命令安装、升级、卸载与帮助选项）
+# 参数解析（仅保留 dot 命令安装、升级、卸载与清理选项）
 ###
 ACTION_MODE="menu"
+PURGE_MODE=false
+EXPLICIT_ACTION=""
+
+set_explicit_action() {
+    local next_action="$1"
+    if [[ -n "$EXPLICIT_ACTION" && "$EXPLICIT_ACTION" != "$next_action" ]]; then
+        echo "❌ 错误: 参数冲突，无法同时执行多个自管理动作。" >&2
+        exit 1
+    fi
+    EXPLICIT_ACTION="$next_action"
+    ACTION_MODE="$next_action"
+}
 
 parse_args() {
     while [[ $# -gt 0 ]]; do
@@ -242,13 +260,16 @@ parse_args() {
                 exit 0
                 ;;
             --install)
-                ACTION_MODE="install-dot"
+                set_explicit_action "install-dot"
                 ;;
             --update)
-                ACTION_MODE="update-dot"
+                set_explicit_action "update-dot"
                 ;;
             --remove|--uninstall)
-                ACTION_MODE="remove-dot"
+                set_explicit_action "remove-dot"
+                ;;
+            --purge)
+                PURGE_MODE=true
                 ;;
             "")
                 ;;
@@ -259,6 +280,15 @@ parse_args() {
                 ;;
         esac
     done
+
+    if [[ "$PURGE_MODE" == true ]]; then
+        if [[ "$ACTION_MODE" == "menu" ]]; then
+            ACTION_MODE="remove-dot"
+        elif [[ "$ACTION_MODE" != "remove-dot" ]]; then
+            echo "❌ 错误: --purge 仅可单独使用，或与 --remove / --uninstall 组合使用。" >&2
+            exit 1
+        fi
+    fi
 }
 parse_args "$@"
 
@@ -273,6 +303,37 @@ ONLINE_RAW_BASE_URL=""
 is_valid_repo_dir() {
     local d="$1"
     [[ -n "$d" && -f "$d/setup.sh" && -f "$d/.aliases" && -d "$d/.config" ]]
+}
+
+_sync_repo_submodules() {
+    local repo_dir="$1"
+    local remote_latest="${2:-false}"
+    [[ -n "$repo_dir" && -f "$repo_dir/.gitmodules" && -d "$repo_dir/.git" ]] || return 0
+    command -v git &>/dev/null || return 0
+
+    local sub_args=("submodule" "update" "--init" "--recursive")
+    [[ "$remote_latest" == true ]] && sub_args+=("--remote")
+
+    GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" submodule sync --recursive >/dev/null 2>&1 || true
+
+    if [[ -n "$GH_PROXY" ]]; then
+        if GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" -c "url.${GH_PROXY}https://github.com/.insteadOf=https://github.com/" "${sub_args[@]}"; then
+            return 0
+        fi
+        echo "⚠ 通过加速节点更新 Submodule 失败，尝试直连 GitHub..." >&2
+    fi
+
+    if GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" "${sub_args[@]}"; then
+        return 0
+    fi
+    return 1
+}
+
+_repo_has_uninitialized_submodules() {
+    local repo_dir="$1"
+    [[ -n "$repo_dir" && -f "$repo_dir/.gitmodules" && -d "$repo_dir/.git" ]] || return 1
+    command -v git &>/dev/null || return 1
+    git -C "$repo_dir" submodule status 2>/dev/null | grep -q '^-'
 }
 
 if is_valid_repo_dir "$SCRIPT_DIR"; then
@@ -374,6 +435,17 @@ select_source_mode() {
     SOURCE_PROMPTED=true
 
     if [[ "$INSTALL_MODE" == "local" ]]; then
+        if _repo_has_uninitialized_submodules "$DOTFILES_DIR"; then
+            echo "------------------------------"
+            echo "ℹ 检测到当前本地仓库存在尚未初始化的 Submodule (如 rime)。"
+            printf "是否立即执行 git submodule update --init --recursive 补全? (Y/n) "
+            local init_local_sub="Y"
+            if read init_local_sub < /dev/tty 2>/dev/null; then :; else init_local_sub="Y"; echo ""; fi
+            [[ -z "$init_local_sub" ]] && init_local_sub="Y"
+            if [[ "$init_local_sub" =~ ^[Yy]$ ]]; then
+                _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 初始化未完成，可稍后在菜单中设置代理后重试。"
+            fi
+        fi
         return 0
     fi
 
@@ -391,11 +463,20 @@ select_source_mode() {
                 INSTALL_MODE="local"
                 DOTFILES_DIR="$remembered_repo"
                 if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
-                    printf "是否先执行 git pull 同步本地仓库最新改动? (y/N) "
+                    printf "是否先执行 git pull 同步本地仓库与 Submodule 最新改动? (y/N) "
                     local pull_saved="N"
                     if read pull_saved < /dev/tty 2>/dev/null; then :; else pull_saved="N"; echo ""; fi
                     if [[ "$pull_saved" =~ ^[Yy]$ ]]; then
                         git -C "$DOTFILES_DIR" pull --ff-only || echo "⚠ git pull 同步失败，将继续使用当前本地文件。"
+                        _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 更新未完成，将继续使用当前文件。"
+                    elif _repo_has_uninitialized_submodules "$DOTFILES_DIR"; then
+                        printf "检测到未初始化的 Submodule，是否立即初始化? (Y/n) "
+                        local init_saved_sub="Y"
+                        if read init_saved_sub < /dev/tty 2>/dev/null; then :; else init_saved_sub="Y"; echo ""; fi
+                        [[ -z "$init_saved_sub" ]] && init_saved_sub="Y"
+                        if [[ "$init_saved_sub" =~ ^[Yy]$ ]]; then
+                            _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 初始化未完成。"
+                        fi
                     fi
                 fi
                 echo "✔ 已切换为本地仓库模式: $DOTFILES_DIR"
@@ -467,24 +548,27 @@ select_source_mode() {
         else
             mkdir -p "$(dirname "$clone_dir")"
             echo "▶ 正在 clone 仓库到 $clone_dir ..."
+            local clone_ok=false
             if GIT_TERMINAL_PROMPT=0 git clone "$clone_url" "$clone_dir"; then
+                clone_ok=true
+            elif [[ "$clone_url" != "$GH_REPO_URL" && "$repo_choice" == "1" ]]; then
+                echo "⚠ 通过代理 clone 失败，尝试直连 GitHub..."
+                if GIT_TERMINAL_PROMPT=0 git clone "$GH_REPO_URL" "$clone_dir"; then
+                    clone_ok=true
+                fi
+            fi
+
+            if [[ "$clone_ok" == true ]]; then
                 INSTALL_MODE="local"
                 DOTFILES_DIR="$clone_dir"
                 mkdir -p "$DOTFILES_STATE_DIR"
                 printf '%s\n' "$clone_dir" > "$DOTFILES_REPO_FILE"
+                if [[ -f "$clone_dir/.gitmodules" ]]; then
+                    echo "▶ 正在初始化 Git Submodule (rime)..."
+                    _sync_repo_submodules "$clone_dir" || echo "⚠ Submodule 初始化未完成，配置 Rime 时可重新拉取。"
+                fi
                 echo "✔ 仓库 clone 成功，后续配置将直接使用本地文件: $DOTFILES_DIR"
             else
-                if [[ "$clone_url" != "$GH_REPO_URL" && "$repo_choice" == "1" ]]; then
-                    echo "⚠ 通过代理 clone 失败，尝试直连 GitHub..."
-                    if GIT_TERMINAL_PROMPT=0 git clone "$GH_REPO_URL" "$clone_dir"; then
-                        INSTALL_MODE="local"
-                        DOTFILES_DIR="$clone_dir"
-                        mkdir -p "$DOTFILES_STATE_DIR"
-                        printf '%s\n' "$clone_dir" > "$DOTFILES_REPO_FILE"
-                        echo "✔ 仓库 clone 成功: $DOTFILES_DIR"
-                        return 0
-                    fi
-                fi
                 echo "⚠ git clone 失败，自动回退为远程在线模式。"
                 ensure_cmd curl || true
             fi
@@ -2805,6 +2889,742 @@ run_ghostty_config() {
 }
 
 ###
+# Rime / Fcitx5-Rime / IBus-Rime 输入法安装与配置
+# 支持五笔 86 (wubi86)、五笔·拼音 (wubi_pinyin) 等常见码表，优先使用内置 rime submodule (eallion/rime)
+###
+_backup_rime_target_files() {
+    local backup_tag="rime_$(date +%Y%m%d_%H%M%S)"
+    local backup_root="$DOTFILES_STATE_DIR/$backup_tag"
+    local backed=0
+    local file_path
+    for file_path in "$@"; do
+        if [[ -f "$file_path" ]]; then
+            local rel_path="${file_path#$HOME/}"
+            [[ "$rel_path" == "$file_path" ]] && rel_path="abs${file_path}"
+            mkdir -p "$backup_root/$(dirname "$rel_path")"
+            cp -f "$file_path" "$backup_root/$rel_path"
+            ((backed++)) || true
+        fi
+    done
+    if [[ $backed -gt 0 ]]; then
+        echo "✔ 已备份 $backed 个原有 Rime/Fcitx5 文件至: $backup_root"
+    fi
+}
+
+_is_valid_rime_repo_dir() {
+    local d="$1"
+    [[ -n "$d" && -d "$d/rime" ]] && { [[ -f "$d/rime/default.custom.yaml" ]] || [[ -f "$d/rime/wubi_pinyin.custom.yaml" ]]; }
+}
+
+_locate_rime_submodule_dir() {
+    if [[ "$INSTALL_MODE" != "local" || -z "$DOTFILES_DIR" ]]; then
+        return 1
+    fi
+    local cand
+    for cand in "$DOTFILES_DIR/rime" "$DOTFILES_DIR/.config/rime"; do
+        if _is_valid_rime_repo_dir "$cand"; then
+            echo "$cand"
+            return 0
+        fi
+    done
+
+    if [[ -f "$DOTFILES_DIR/.gitmodules" ]] && grep -q 'rime' "$DOTFILES_DIR/.gitmodules" 2>/dev/null && command -v git &>/dev/null && [[ -d "$DOTFILES_DIR/.git" ]]; then
+        printf "检测到 dotfiles 仓库包含 rime submodule 但尚未初始化，是否立即执行 git submodule update --init? (Y/n) " >&2
+        local init_sub="Y"
+        if read init_sub < /dev/tty 2>/dev/null; then :; else init_sub="Y"; echo "" >&2; fi
+        [[ -z "$init_sub" ]] && init_sub="Y"
+        if [[ "$init_sub" =~ ^[Yy]$ ]]; then
+            _sync_repo_submodules "$DOTFILES_DIR" || true
+            for cand in "$DOTFILES_DIR/rime" "$DOTFILES_DIR/.config/rime"; do
+                if _is_valid_rime_repo_dir "$cand"; then
+                    echo "$cand"
+                    return 0
+                fi
+            done
+        fi
+    fi
+    return 1
+}
+
+_write_rime_default_custom_yaml() {
+    local target_rime_dir="$1"
+    shift
+    local schemas=("$@")
+    mkdir -p "$target_rime_dir"
+    {
+        echo "patch:"
+        echo "  schema_list:"
+        local s
+        for s in "${schemas[@]}"; do
+            echo "    - {schema: $s}"
+        done
+    } > "$target_rime_dir/default.custom.yaml"
+    echo "✔ 已生成 $target_rime_dir/default.custom.yaml (启用方案: ${schemas[*]})"
+}
+
+_write_rime_fcitx5_app_options() {
+    local target_rime_dir="$1"
+    mkdir -p "$target_rime_dir"
+    cat > "$target_rime_dir/fcitx5.custom.yaml" <<'EOF'
+# Fcitx5-Rime 前端配置：终端、编辑器与 CLI/AI 工具默认英文状态
+# encoding: utf-8
+
+patch:
+  "app_options/com.mitchellh.ghostty":
+    ascii_mode: true
+  "app_options/ghostty":
+    ascii_mode: true
+  "app_options/org.gnome.Ptyxis":
+    ascii_mode: true
+  "app_options/ptyxis":
+    ascii_mode: true
+  "app_options/kitty":
+    ascii_mode: true
+  "app_options/org.wezfurlong.wezterm":
+    ascii_mode: true
+  "app_options/Alacritty":
+    ascii_mode: true
+  "app_options/tabby":
+    ascii_mode: true
+  "app_options/Tabby":
+    ascii_mode: true
+  "app_options/code":
+    ascii_mode: true
+  "app_options/Code":
+    ascii_mode: true
+  "app_options/com.visualstudio.code":
+    ascii_mode: true
+  "app_options/code-oss":
+    ascii_mode: true
+  "app_options/antigravity":
+    ascii_mode: true
+  "app_options/Antigravity":
+    ascii_mode: true
+  "app_options/antigravity-ide":
+    ascii_mode: true
+  "app_options/Antigravity-IDE":
+    ascii_mode: true
+  "app_options/com.google.antigravity":
+    ascii_mode: true
+  "app_options/claude-desktop":
+    ascii_mode: true
+  "app_options/Claude":
+    ascii_mode: true
+  "app_options/claude":
+    ascii_mode: true
+  "app_options/chatgpt":
+    ascii_mode: true
+  "app_options/ChatGPT":
+    ascii_mode: true
+  "app_options/codex":
+    ascii_mode: true
+  "app_options/Codex":
+    ascii_mode: true
+  "app_options/opencode":
+    ascii_mode: true
+  "app_options/OpenCode":
+    ascii_mode: true
+EOF
+    echo "✔ 已写入终端/编辑器默认英文补丁: $target_rime_dir/fcitx5.custom.yaml"
+}
+
+_write_rime_wubi_schema_custom() {
+    local target_rime_dir="$1"
+    local schema_id="$2"
+    local symbols_preset="symbols"
+    [[ -f "$target_rime_dir/mysymbols.yaml" ]] && symbols_preset="mysymbols"
+
+    {
+        printf '# Rime %s 调优配置\n' "$schema_id"
+        printf '# encoding: utf-8\n\n'
+        printf 'patch:\n'
+        printf '  punctuator/import_preset: %s\n' "$symbols_preset"
+        cat <<'EOF'
+  recognizer/patterns/punct: "^/([0-9]0?|[A-Za-z]*)$"
+
+  punctuator/half_shape:
+    "!": {commit: "！"}
+    "\"": {pair: ["“", "”"]}
+    "#": "#"
+    "$": ["￥", "$", "€", "£", "¥", "¢", "¤"]
+    "%": "%"
+    "&": "&"
+    "'": {pair: ["‘", "’"]}
+    "(": "（"
+    ")": "）"
+    "*": "*"
+    "+": "+"
+    ",": {commit: "，"}
+    "-": "-"
+    ".": {commit: "。"}
+    "/": ["/", "／", "÷"]
+    ":": {commit: "："}
+    ";": {commit: "；"}
+    "<": ["《", "<", "〈", "«", "‹"]
+    "=": "="
+    ">": ["》", ">", "〉", "»", "›"]
+    "?": {commit: "？"}
+    "@": "@"
+    "[": ["「", "【", "〔", "［"]
+    "\\": ["、", "\\", "·", "＼"]
+    "]": ["」", "】", "〕", "］"]
+    "^": {commit: "……"}
+    "_": "——"
+    "`": "`"
+    "{": ["『", "〖", "｛"]
+    "|": "|"
+    "}": ["』", "〗", "｝"]
+    "~": ["~", "～"]
+EOF
+        if [[ "$schema_id" == "wubi_pinyin" ]]; then
+            cat <<'EOF'
+
+  # 关闭反引号反查并启用增广字符集
+  recognizer/patterns/reverse_lookup: ""
+  "switches/@2/reset": 1
+EOF
+        fi
+        cat <<'EOF'
+
+  translator/enable_user_dict: false
+  translator/enable_completion: false
+  translator/enable_sentence: false
+  menu/page_size: 5
+  speller/auto_select: false
+
+  "key_binder/bindings":
+    - { when: has_menu, accept: semicolon, send: 2 }
+    - { when: has_menu, accept: apostrophe, send: 3 }
+EOF
+    } > "$target_rime_dir/${schema_id}.custom.yaml"
+    echo "✔ 已写入五笔调优配置: $target_rime_dir/${schema_id}.custom.yaml"
+}
+
+_write_builtin_fcitx5_base_config() {
+    local fcitx5_cfg_dir="$1"
+    mkdir -p "$fcitx5_cfg_dir"
+
+    cat > "$fcitx5_cfg_dir/config" <<'EOF'
+[Hotkey]
+EnumerateWithTriggerKeys=True
+EnumerateSkipFirst=True
+ModifierOnlyKeyTimeout=250
+
+[Hotkey/TriggerKeys]
+0=Shift+Shift_L
+
+[Hotkey/ActivateKeys]
+0=Shift+Shift_L
+
+[Hotkey/PrevPage]
+0=Up
+
+[Hotkey/NextPage]
+0=Down
+
+[Hotkey/PrevCandidate]
+0=Shift+Tab
+
+[Hotkey/NextCandidate]
+0=Tab
+
+[Hotkey/TogglePreedit]
+0=Control+Alt+P
+
+[Behavior]
+ActiveByDefault=True
+resetStateWhenFocusIn=Program
+ShareInputState=Program
+PreeditEnabledByDefault=True
+ShowInputMethodInformation=True
+showInputMethodInformationWhenFocusIn=False
+CompactInputMethodInformation=True
+ShowFirstInputMethodInformation=True
+DefaultPageSize=5
+OverrideXkbOption=False
+PreloadInputMethod=True
+AllowInputMethodForPassword=False
+ShowPreeditForPassword=False
+AutoSavePeriod=30
+EOF
+
+    cat > "$fcitx5_cfg_dir/profile" <<'EOF'
+[Groups/0]
+Name=默认
+Default Layout=cn
+DefaultIM=rime
+
+[Groups/0/Items/0]
+Name=keyboard-cn
+Layout=
+
+[Groups/0/Items/1]
+Name=rime
+Layout=
+
+[GroupOrder]
+0=默认
+EOF
+    echo "✔ 已写入 Fcitx5 行为与输入法配置 ($fcitx5_cfg_dir/config, profile)"
+}
+
+_install_rime_ice_via_plum() {
+    local target_rime_dir="$1"
+    ensure_cmd git || return 1
+    ensure_cmd curl || return 1
+    ensure_github_proxy
+
+    local plum_tmp
+    plum_tmp=$(mktemp -d)
+    TEMP_FILES+=("$plum_tmp")
+
+    local plum_repo="https://github.com/rime/plum.git"
+    local plum_url
+    plum_url=$(apply_gh_proxy "$plum_repo")
+
+    echo "▶ 正在获取东风破 (plum) 以安装雾凇拼音 (iDvel/rime-ice)..."
+    if ! GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$plum_url" "$plum_tmp/plum" 2>/dev/null; then
+        if [[ "$plum_url" != "$plum_repo" ]]; then
+            echo "⚠ 加速节点克隆 plum 失败，尝试直连 GitHub..."
+            GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$plum_repo" "$plum_tmp/plum" || { echo "❌ 获取 plum 失败，跳过雾凇拼音。"; return 1; }
+        else
+            echo "❌ 获取 plum 失败，跳过雾凇拼音。"
+            return 1
+        fi
+    fi
+
+    if [[ -n "$GH_PROXY" && -f "$plum_tmp/plum/rime-install" ]]; then
+        sed -i "s|https://github.com/|${GH_PROXY}https://github.com/|g" "$plum_tmp/plum/rime-install" 2>/dev/null || true
+    fi
+
+    mkdir -p "$target_rime_dir"
+    if (cd "$plum_tmp/plum" && rime_dir="$target_rime_dir" bash rime-install iDvel/rime-ice); then
+        echo "✔ 雾凇拼音 (rime_ice) 已安装至 $target_rime_dir"
+    else
+        echo "⚠ 雾凇拼音 (rime_ice) 通过 Plum 安装未成功，请检查 GitHub 连通性。"
+    fi
+}
+
+_sync_from_eallion_rime_repo() {
+    local repo_root="$1"
+    local target_rime_dir="$2"
+    local fcitx5_cfg_dir="$3"
+    local frontend="$4"
+
+    mkdir -p "$target_rime_dir"
+    local f
+    for f in "$repo_root/rime/"*.custom.yaml "$repo_root/rime/mysymbols.yaml" "$repo_root/rime/custom_phrase.txt"; do
+        [[ -f "$f" ]] || continue
+        local base_name
+        base_name=$(basename "$f")
+        if [[ "$base_name" == "squirrel.custom.yaml" || "$base_name" == "weasel.custom.yaml" ]]; then
+            continue
+        fi
+        if [[ "$frontend" == "ibus" && "$base_name" == "fcitx5.custom.yaml" ]]; then
+            continue
+        fi
+        cp -f "$f" "$target_rime_dir/$base_name"
+        echo "✔ 已同步 Rime 文件: $target_rime_dir/$base_name"
+    done
+
+    if [[ "$frontend" == "fcitx5" && -d "$repo_root/fcitx5" ]]; then
+        mkdir -p "$fcitx5_cfg_dir"
+        if [[ -f "$repo_root/fcitx5/config" ]]; then
+            cp -f "$repo_root/fcitx5/config" "$fcitx5_cfg_dir/config"
+            echo "✔ 已同步 Fcitx5 配置: $fcitx5_cfg_dir/config"
+        fi
+        if [[ -f "$repo_root/fcitx5/profile" ]]; then
+            cp -f "$repo_root/fcitx5/profile" "$fcitx5_cfg_dir/profile"
+            echo "✔ 已同步 Fcitx5 列表: $fcitx5_cfg_dir/profile"
+        fi
+    fi
+}
+
+run_rime_config() {
+    local ask_install="${1:-true}"
+    local desktop_hint="当前环境未检测到图形界面 DISPLAY/WAYLAND_DISPLAY"
+    if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+        desktop_hint="检测到桌面会话 (${XDG_CURRENT_DESKTOP:-Linux Desktop})"
+    fi
+
+    if [[ "$ask_install" == true ]]; then
+        local install_rime="N"
+        printf "是否安装并配置 Rime 输入法 (Fcitx5-Rime / IBus-Rime，%s)? (y/N) " "$desktop_hint"
+        if read install_rime < /dev/tty 2>/dev/null; then :; else install_rime="N"; echo ""; fi
+        if [[ ! "$install_rime" =~ ^[Yy]$ ]]; then
+            echo "⏭ 跳过 Rime 输入法配置。"
+            echo "------------------------------"
+            return 0
+        fi
+    fi
+
+    echo "=== Rime / Fcitx5-Rime 输入法安装与配置 ==="
+    if [[ "$EUID" -eq 0 ]]; then
+        echo "⚠ 注意: 当前以 root 身份运行，输入法用户配置应面向桌面登录的普通用户；若继续将写入 root 家目录。"
+    fi
+
+    echo "▶ 请选择 Rime 前端框架："
+    echo "   1) Fcitx5 + fcitx5-rime (推荐，支持 Wayland / X11 与应用程序默认英文)"
+    echo "   2) IBus + ibus-rime     (Ubuntu GNOME 原生框架)"
+    echo "   3) 仅更新 Rime 方案与配置文件 (不安装前端 APT 包)"
+    echo "   0) 跳过"
+    printf "请输入序号 (0-3，默认 1): "
+    local fe_choice="1"
+    if read fe_choice < /dev/tty 2>/dev/null; then :; else fe_choice="0"; echo ""; fi
+    [[ -z "$fe_choice" ]] && fe_choice="1"
+
+    local frontend="fcitx5"
+    local install_frontend_pkgs=true
+    local target_rime_dir="${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5/rime"
+    local fcitx5_cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5"
+
+    case "$fe_choice" in
+        1)
+            frontend="fcitx5"
+            install_frontend_pkgs=true
+            target_rime_dir="${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5/rime"
+            ;;
+        2)
+            frontend="ibus"
+            install_frontend_pkgs=true
+            target_rime_dir="${XDG_CONFIG_HOME:-$HOME/.config}/ibus/rime"
+            ;;
+        3)
+            install_frontend_pkgs=false
+            printf "目标 Rime 目录属于: 1) Fcitx5 (~/.local/share/fcitx5/rime，默认)  2) IBus (~/.config/ibus/rime)? [1/2]: "
+            local dir_choice="1"
+            if read dir_choice < /dev/tty 2>/dev/null; then :; else dir_choice="1"; echo ""; fi
+            if [[ "$dir_choice" == "2" ]]; then
+                frontend="ibus"
+                target_rime_dir="${XDG_CONFIG_HOME:-$HOME/.config}/ibus/rime"
+            else
+                frontend="fcitx5"
+                target_rime_dir="${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5/rime"
+            fi
+            ;;
+        0|q|Q)
+            echo "⏭ 已跳过 Rime 输入法配置。"
+            echo "------------------------------"
+            return 0
+            ;;
+        *)
+            echo "⚠ 无效输入，默认选择 Fcitx5 + fcitx5-rime。"
+            ;;
+    esac
+
+    echo "------------------------------"
+    echo "▶ 请选择要启用的 Rime 码表 / 输入方案 (支持空格或逗号多选，直接回车默认 1):"
+    echo "   1) wubi_pinyin         (五笔·拼音，推荐：五笔+拼音混输/反查)"
+    echo "   2) wubi86              (五笔 86 版)"
+    echo "   3) pinyin_simp         (袖珍简化字拼音)"
+    echo "   4) luna_pinyin_simp    (朙月拼音·简化字)"
+    echo "   5) double_pinyin_flypy (小鹤双拼)"
+    echo "   6) double_pinyin       (自然码双拼)"
+    echo "   7) wubi_trad           (五笔 86·简入繁出)"
+    echo "   8) rime_ice            (雾凇拼音，通过官方 Plum 从 GitHub 安装)"
+    echo "   0) 跳过"
+    printf "请输入方案序号 (默认 1): "
+
+    local schema_input="1"
+    if read schema_input < /dev/tty 2>/dev/null; then :; else schema_input="1"; echo ""; fi
+    schema_input=$(echo "${schema_input:-1}" | tr ',' ' ')
+    [[ -z "$schema_input" ]] && schema_input="1"
+
+    local selected_schemas=()
+    local need_wubi_pkg=false
+    local need_pinyin_simp_pkg=false
+    local need_luna_pinyin_pkg=false
+    local need_double_pinyin_pkg=false
+    local need_rime_ice=false
+
+    local tok
+    for tok in $schema_input; do
+        case "$tok" in
+            0)
+                echo "⏭ 已取消 Rime 配置。"
+                echo "------------------------------"
+                return 0
+                ;;
+            1)
+                selected_schemas+=("wubi_pinyin")
+                need_wubi_pkg=true
+                need_pinyin_simp_pkg=true
+                ;;
+            2)
+                selected_schemas+=("wubi86")
+                need_wubi_pkg=true
+                ;;
+            3)
+                selected_schemas+=("pinyin_simp")
+                need_pinyin_simp_pkg=true
+                ;;
+            4)
+                selected_schemas+=("luna_pinyin_simp")
+                need_luna_pinyin_pkg=true
+                ;;
+            5)
+                selected_schemas+=("double_pinyin_flypy")
+                need_double_pinyin_pkg=true
+                need_luna_pinyin_pkg=true
+                ;;
+            6)
+                selected_schemas+=("double_pinyin")
+                need_double_pinyin_pkg=true
+                need_luna_pinyin_pkg=true
+                ;;
+            7)
+                selected_schemas+=("wubi_trad")
+                need_wubi_pkg=true
+                ;;
+            8)
+                selected_schemas+=("rime_ice")
+                need_rime_ice=true
+                ;;
+            *)
+                echo "⚠ 忽略无效方案编号: $tok"
+                ;;
+        esac
+    done
+
+    if [[ ${#selected_schemas[@]} -eq 0 ]]; then
+        selected_schemas=("wubi_pinyin")
+        need_wubi_pkg=true
+        need_pinyin_simp_pkg=true
+    fi
+
+    local unique_schemas=()
+    local s
+    for s in "${selected_schemas[@]}"; do
+        if [[ " ${unique_schemas[*]} " != *" $s "* ]]; then
+            unique_schemas+=("$s")
+        fi
+    done
+
+    local apt_pkgs=()
+    if [[ "$install_frontend_pkgs" == true ]]; then
+        if [[ "$frontend" == "fcitx5" ]]; then
+            apt_pkgs+=("fcitx5" "fcitx5-rime" "librime-bin")
+            local install_qt_cfg="Y"
+            printf "是否同时安装 fcitx5-config-qt 图形配置工具与 im-config? (Y/n) "
+            if read install_qt_cfg < /dev/tty 2>/dev/null; then :; else install_qt_cfg="Y"; echo ""; fi
+            [[ -z "$install_qt_cfg" ]] && install_qt_cfg="Y"
+            if [[ "$install_qt_cfg" =~ ^[Yy]$ ]]; then
+                apt_pkgs+=("fcitx5-config-qt" "im-config")
+            fi
+            if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
+                local install_kimpanel="Y"
+                printf "检测到 GNOME 桌面，是否安装 gnome-shell-extension-kimpanel 以在 Wayland 下更好显示候选框? (Y/n) "
+                if read install_kimpanel < /dev/tty 2>/dev/null; then :; else install_kimpanel="Y"; echo ""; fi
+                [[ -z "$install_kimpanel" ]] && install_kimpanel="Y"
+                if [[ "$install_kimpanel" =~ ^[Yy]$ ]]; then
+                    apt_pkgs+=("gnome-shell-extension-kimpanel")
+                fi
+            fi
+        else
+            apt_pkgs+=("ibus" "ibus-rime" "librime-bin")
+        fi
+    fi
+
+    [[ "$need_wubi_pkg" == true ]] && apt_pkgs+=("rime-data-wubi")
+    [[ "$need_pinyin_simp_pkg" == true ]] && apt_pkgs+=("rime-data-pinyin-simp")
+    [[ "$need_luna_pinyin_pkg" == true ]] && apt_pkgs+=("rime-data-luna-pinyin")
+    [[ "$need_double_pinyin_pkg" == true ]] && apt_pkgs+=("rime-data-double-pinyin")
+
+    if [[ ${#apt_pkgs[@]} -gt 0 ]]; then
+        ensure_sudo_ready || return 1
+        ensure_apt_updated
+        echo "▶ 正在通过 apt 安装 Rime 软件包: ${apt_pkgs[*]}"
+        $SUDO apt-get install -y "${apt_pkgs[@]}" || echo "⚠ 部分软件包安装失败，请检查软件源（确保已启用 Ubuntu universe 源）。"
+    fi
+
+    if [[ "$need_rime_ice" == true ]]; then
+        _install_rime_ice_via_plum "$target_rime_dir" || true
+    fi
+
+    _backup_rime_target_files \
+        "$target_rime_dir/default.custom.yaml" \
+        "$target_rime_dir/wubi_pinyin.custom.yaml" \
+        "$target_rime_dir/wubi86.custom.yaml" \
+        "$target_rime_dir/fcitx5.custom.yaml" \
+        "$fcitx5_cfg_dir/config" \
+        "$fcitx5_cfg_dir/profile"
+
+    local rime_submodule_dir=""
+    rime_submodule_dir=$(_locate_rime_submodule_dir || true)
+
+    local config_source="builtin"
+    local external_rime_dir=""
+    if [[ -n "$rime_submodule_dir" ]]; then
+        echo "✔ 检测到仓库内置 rime submodule: $rime_submodule_dir"
+        if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
+            local update_rime_sub="N"
+            printf "是否拉取 rime submodule 的最新远程提交 (git submodule update --remote)? (y/N) "
+            if read update_rime_sub < /dev/tty 2>/dev/null; then :; else update_rime_sub="N"; echo ""; fi
+            if [[ "$update_rime_sub" =~ ^[Yy]$ ]]; then
+                ensure_github_proxy
+                _sync_repo_submodules "$DOTFILES_DIR" true || echo "⚠ rime submodule 远程更新失败，继续使用当前版本。"
+            fi
+        fi
+        config_source="submodule"
+        external_rime_dir="$rime_submodule_dir"
+    else
+        echo "------------------------------"
+        echo "▶ 请选择 Rime / Fcitx5 配置文件来源："
+        echo "   1) 使用 dotfiles 内置通用模板 (立即写入所选码表与终端/IDE 默认英文，推荐)"
+        echo "   2) 从 eallion/rime 仓库或本地目录同步完整配置 (含自定义短语、符号表与调优)"
+        printf "请输入序号 (1-2，默认 1): "
+        local cfg_src_choice="1"
+        if read cfg_src_choice < /dev/tty 2>/dev/null; then :; else cfg_src_choice="1"; echo ""; fi
+        [[ -z "$cfg_src_choice" ]] && cfg_src_choice="1"
+
+        if [[ "$cfg_src_choice" == "2" ]]; then
+            local default_local_rime=""
+            if _is_valid_rime_repo_dir "$RIME_DEFAULT_CLONE_DIR"; then
+                default_local_rime="$RIME_DEFAULT_CLONE_DIR"
+            fi
+
+            echo "   1) 从 Git 仓库克隆/更新 ($RIME_REPO_URL -> $RIME_DEFAULT_CLONE_DIR)"
+            if [[ -n "$default_local_rime" ]]; then
+                echo "   2) 使用已存在的本地目录 ($default_local_rime)"
+            else
+                echo "   2) 指定已有本地 rime 仓库路径"
+            fi
+            printf "请选择来源方式 (1-2，默认 1): "
+            local rime_fetch_mode="1"
+            if read rime_fetch_mode < /dev/tty 2>/dev/null; then :; else rime_fetch_mode="1"; echo ""; fi
+            [[ -z "$rime_fetch_mode" ]] && rime_fetch_mode="1"
+
+            if [[ "$rime_fetch_mode" == "2" ]]; then
+                printf "请输入本地 rime 仓库路径%s: " "$( [[ -n "$default_local_rime" ]] && echo " (默认: $default_local_rime)" || true )"
+                local local_rime_input=""
+                if read local_rime_input < /dev/tty 2>/dev/null; then :; else local_rime_input=""; echo ""; fi
+                local_rime_input="${local_rime_input:-$default_local_rime}"
+                local_rime_input="${local_rime_input/#\~/$HOME}"
+                if _is_valid_rime_repo_dir "$local_rime_input"; then
+                    external_rime_dir="$local_rime_input"
+                    config_source="external"
+                else
+                    echo "⚠ 未在 '$local_rime_input' 找到有效 rime 配置目录，将回退使用内置通用模板。"
+                fi
+            else
+                ensure_cmd git || true
+                ensure_github_proxy
+                if command -v git &>/dev/null; then
+                    if [[ -d "$RIME_DEFAULT_CLONE_DIR/.git" ]]; then
+                        echo "▶ 正在更新本地 rime 仓库 ($RIME_DEFAULT_CLONE_DIR)..."
+                        git -C "$RIME_DEFAULT_CLONE_DIR" pull --ff-only || echo "⚠ git pull 失败，继续使用当前文件。"
+                    else
+                        mkdir -p "$(dirname "$RIME_DEFAULT_CLONE_DIR")"
+                        local clone_rime_url
+                        clone_rime_url=$(apply_gh_proxy "$RIME_REPO_URL")
+                        echo "▶ 正在克隆 $clone_rime_url 到 $RIME_DEFAULT_CLONE_DIR ..."
+                        if ! GIT_TERMINAL_PROMPT=0 git clone "$clone_rime_url" "$RIME_DEFAULT_CLONE_DIR" 2>/dev/null; then
+                            if [[ "$clone_rime_url" != "$RIME_REPO_URL" ]]; then
+                                echo "⚠ 代理克隆失败，尝试直连 GitHub..."
+                                GIT_TERMINAL_PROMPT=0 git clone "$RIME_REPO_URL" "$RIME_DEFAULT_CLONE_DIR" || true
+                            fi
+                        fi
+                    fi
+                fi
+                if _is_valid_rime_repo_dir "$RIME_DEFAULT_CLONE_DIR"; then
+                    external_rime_dir="$RIME_DEFAULT_CLONE_DIR"
+                    config_source="external"
+                else
+                    echo "⚠ 无法拉取 eallion/rime 仓库，请检查网络连通性，已自动回退使用内置通用模板。"
+                fi
+            fi
+        fi
+    fi
+
+    if [[ "$config_source" == "submodule" || "$config_source" == "external" ]] && [[ -n "$external_rime_dir" ]]; then
+        _sync_from_eallion_rime_repo "$external_rime_dir" "$target_rime_dir" "$fcitx5_cfg_dir" "$frontend"
+    else
+        if [[ "$frontend" == "fcitx5" ]]; then
+            local write_fcitx5_base="Y"
+            printf "是否写入推荐 Fcitx5 行为与单 Rime 输入法配置 (Shift 切换/按程序记忆状态)? (Y/n) "
+            if read write_fcitx5_base < /dev/tty 2>/dev/null; then :; else write_fcitx5_base="Y"; echo ""; fi
+            [[ -z "$write_fcitx5_base" ]] && write_fcitx5_base="Y"
+            if [[ "$write_fcitx5_base" =~ ^[Yy]$ ]]; then
+                _write_builtin_fcitx5_base_config "$fcitx5_cfg_dir"
+            fi
+
+            local write_app_opts="Y"
+            printf "是否写入终端/编辑器/AI 工具默认英文补丁 (fcitx5.custom.yaml)? (Y/n) "
+            if read write_app_opts < /dev/tty 2>/dev/null; then :; else write_app_opts="Y"; echo ""; fi
+            [[ -z "$write_app_opts" ]] && write_app_opts="Y"
+            if [[ "$write_app_opts" =~ ^[Yy]$ ]]; then
+                _write_rime_fcitx5_app_options "$target_rime_dir"
+            fi
+        fi
+
+        local need_wubi_tuning=false
+        for s in "${unique_schemas[@]}"; do
+            if [[ "$s" == "wubi86" || "$s" == "wubi_pinyin" ]]; then
+                need_wubi_tuning=true
+            fi
+        done
+        if [[ "$need_wubi_tuning" == true ]]; then
+            local apply_wubi_tune="Y"
+            printf "是否为所选五笔方案写入常用编码调优 (5 候选/分号单引号选重/关闭逐码提示/代码友好的英文标点)? (Y/n) "
+            if read apply_wubi_tune < /dev/tty 2>/dev/null; then :; else apply_wubi_tune="Y"; echo ""; fi
+            [[ -z "$apply_wubi_tune" ]] && apply_wubi_tune="Y"
+            if [[ "$apply_wubi_tune" =~ ^[Yy]$ ]]; then
+                for s in "${unique_schemas[@]}"; do
+                    if [[ "$s" == "wubi86" || "$s" == "wubi_pinyin" ]]; then
+                        _write_rime_wubi_schema_custom "$target_rime_dir" "$s"
+                    fi
+                done
+            fi
+        fi
+    fi
+
+    if [[ " ${unique_schemas[*]} " == *" wubi86 "* && ! -f "$target_rime_dir/wubi86.custom.yaml" ]]; then
+        local sync_w86="Y"
+        printf "检测到已启用 wubi86 且尚无 wubi86.custom.yaml，是否生成配套五笔 86 调优补丁? (Y/n) "
+        if read sync_w86 < /dev/tty 2>/dev/null; then :; else sync_w86="Y"; echo ""; fi
+        [[ -z "$sync_w86" ]] && sync_w86="Y"
+        if [[ "$sync_w86" =~ ^[Yy]$ ]]; then
+            _write_rime_wubi_schema_custom "$target_rime_dir" "wubi86"
+        fi
+    fi
+
+    _write_rime_default_custom_yaml "$target_rime_dir" "${unique_schemas[@]}"
+
+    if command -v im-config &>/dev/null && [[ "$install_frontend_pkgs" == true ]]; then
+        local set_im_cfg="Y"
+        printf "是否通过 im-config 将当前用户默认输入法框架设为 %s? (Y/n) " "$frontend"
+        if read set_im_cfg < /dev/tty 2>/dev/null; then :; else set_im_cfg="Y"; echo ""; fi
+        [[ -z "$set_im_cfg" ]] && set_im_cfg="Y"
+        if [[ "$set_im_cfg" =~ ^[Yy]$ ]]; then
+            im-config -n "$frontend" 2>/dev/null || echo "⚠ im-config -n $frontend 未成功，可稍后手动运行 im-config 选择 $frontend。"
+            echo "✔ 已尝试将用户默认输入法框架设置为: $frontend"
+        fi
+    fi
+
+    if command -v rime_deployer &>/dev/null && [[ -d /usr/share/rime-data ]]; then
+        echo "▶ 正在使用 rime_deployer 预编译 Rime 方案缓存..."
+        rime_deployer --build "$target_rime_dir" /usr/share/rime-data "$target_rime_dir/build" >/dev/null 2>&1 || true
+    fi
+
+    if [[ "$frontend" == "fcitx5" ]]; then
+        if pgrep -x fcitx5 &>/dev/null; then
+            echo "▶ 检测到 fcitx5 正在运行，正在热重载..."
+            fcitx5 -r -d >/dev/null 2>&1 || true
+        fi
+        echo "✔ Fcitx5-Rime 配置完成 (Rime 目录: $target_rime_dir)。"
+        echo "ℹ 使用提示: 注销桌面重新登录后生效；X11/XWayland 应用如无法唤出，可检查 im-config 与 XMODIFIERS=@im=fcitx；输入状态按 Ctrl + ~ 可切换已选码表或重新部署。"
+    else
+        if pgrep -x ibus-daemon &>/dev/null; then
+            echo "▶ 正在重启 ibus-daemon 以加载 Rime..."
+            ibus restart >/dev/null 2>&1 || true
+        fi
+        echo "✔ IBus-Rime 配置完成 (Rime 目录: $target_rime_dir)。"
+        echo "ℹ 使用提示: 请在 GNOME 设置 -> 键盘 -> 输入源 中添加「中文 (Rime)」，按 Ctrl + ~ 可切换已选码表或重新部署。"
+    fi
+    echo "------------------------------"
+}
+
+###
 # Docker 与 Docker 用户组配置
 ###
 configure_docker_daemon() {
@@ -3767,6 +4587,15 @@ install_dot_binary() {
     TEMP_FILES+=("$tmp_src")
 
     if [[ -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
+        if _repo_has_uninitialized_submodules "$DOTFILES_DIR"; then
+            printf "检测到本地仓库存在未初始化的 Submodule (如 rime)，是否顺便初始化? (Y/n) "
+            local init_on_install="Y"
+            if read init_on_install < /dev/tty 2>/dev/null; then :; else init_on_install="Y"; echo ""; fi
+            [[ -z "$init_on_install" ]] && init_on_install="Y"
+            if [[ "$init_on_install" =~ ^[Yy]$ ]]; then
+                _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 初始化未完成。"
+            fi
+        fi
         cp -f "$DOTFILES_DIR/setup.sh" "$tmp_src"
         echo "▶ 使用本地仓库源文件: $DOTFILES_DIR/setup.sh"
     elif [[ -f "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]}" != "$DOT_BIN_PATH" && "${BASH_SOURCE[0]}" != /dev/fd/* && "${BASH_SOURCE[0]}" != /proc/* && -s "${BASH_SOURCE[0]}" ]]; then
@@ -3797,18 +4626,28 @@ run_dot_update() {
 
     local used_local=false
     if [[ -n "$DOTFILES_DIR" && -f "$DOTFILES_DIR/setup.sh" ]]; then
+        if [[ -d "$DOTFILES_DIR/.git" ]] && command -v git &>/dev/null; then
+            printf "检测到当前本地仓库 (%s)，是否先 git pull 并更新 Submodule? (y/N) " "$DOTFILES_DIR"
+            local sync_cur="N"
+            if read sync_cur < /dev/tty 2>/dev/null; then :; else sync_cur="N"; echo ""; fi
+            if [[ "$sync_cur" =~ ^[Yy]$ ]]; then
+                git -C "$DOTFILES_DIR" pull --ff-only || echo "⚠ git pull 失败，将使用当前本地文件。"
+                _sync_repo_submodules "$DOTFILES_DIR" || echo "⚠ Submodule 更新未完成。"
+            fi
+        fi
         cp -f "$DOTFILES_DIR/setup.sh" "$tmp_new"
         used_local=true
     elif [[ -f "$DOTFILES_REPO_FILE" ]]; then
         local saved_repo
         saved_repo=$(cat "$DOTFILES_REPO_FILE" 2>/dev/null || true)
         if is_valid_repo_dir "$saved_repo" && [[ -d "$saved_repo/.git" ]] && command -v git &>/dev/null; then
-            printf "检测到本地仓库 (%s)，是否先 git pull 并从本地仓库升级 dot? (Y/n) " "$saved_repo"
+            printf "检测到本地仓库 (%s)，是否先 git pull 并更新 Submodule 后升级 dot? (Y/n) " "$saved_repo"
             local sync_local="Y"
             if read sync_local < /dev/tty 2>/dev/null; then :; else sync_local="Y"; echo ""; fi
             [[ -z "$sync_local" ]] && sync_local="Y"
             if [[ "$sync_local" =~ ^[Yy]$ ]]; then
                 git -C "$saved_repo" pull --ff-only || echo "⚠ git pull 失败，将使用当前本地文件或远程源。"
+                _sync_repo_submodules "$saved_repo" || echo "⚠ Submodule 更新未完成。"
                 cp -f "$saved_repo/setup.sh" "$tmp_new"
                 used_local=true
             fi
@@ -3842,27 +4681,177 @@ run_dot_update() {
 }
 
 run_dot_remove() {
-    echo "=== 卸载 dot 命令 ==="
-    if [[ ! -e "$DOT_BIN_PATH" ]]; then
-        echo "ℹ 未检测到 $DOT_BIN_PATH，无需卸载。"
-        return 0
-    fi
+    local interactive_purge_prompt="${1:-false}"
+    local do_purge="$PURGE_MODE"
 
-    printf "确定要卸载全局命令 %s 吗 (不会删除 ~/.bashrc / ~/.config/fish 等配置)? (y/N) " "$DOT_BIN_PATH"
-    local confirm_rm="N"
-    if read confirm_rm < /dev/tty 2>/dev/null; then :; else confirm_rm="N"; echo ""; fi
-    if [[ ! "$confirm_rm" =~ ^[Yy]$ ]]; then
-        echo "⏭ 已取消卸载。"
-        return 0
-    fi
-
-    ensure_sudo_ready || return 1
-    if $SUDO rm -f "$DOT_BIN_PATH"; then
-        echo "✔ 已卸载 $DOT_BIN_PATH（个人 dotfiles 配置文件与备份目录已保留）。"
+    if [[ "$do_purge" != true && "$interactive_purge_prompt" == true ]]; then
+        echo "=== 卸载 / 清理 dot 命令 ==="
+        echo "   1) 仅卸载全局命令 $DOT_BIN_PATH (--remove，保留配置与备份)"
+        echo "   2) 彻底卸载并清理 (--purge，清理 dot、状态备份、克隆仓库及可选个人 dotfiles)"
+        echo "   0) 取消返回"
+        printf "请输入序号 (0-2，默认 1): "
+        local rm_mode="1"
+        if read rm_mode < /dev/tty 2>/dev/null; then :; else rm_mode="0"; echo ""; fi
+        [[ -z "$rm_mode" ]] && rm_mode="1"
+        case "$rm_mode" in
+            1) do_purge=false ;;
+            2) do_purge=true ;;
+            0|q|Q)
+                echo "⏭ 已取消卸载。"
+                return 0
+                ;;
+            *)
+                echo "⚠ 无效输入，已取消。"
+                return 0
+                ;;
+        esac
     else
-        echo "❌ 卸载失败，请检查权限。"
-        return 1
+        if [[ "$do_purge" == true ]]; then
+            echo "=== 彻底卸载并清理 dot (--purge) ==="
+        else
+            echo "=== 卸载 dot 命令 ==="
+        fi
     fi
+
+    if [[ "$do_purge" != true ]]; then
+        if [[ ! -e "$DOT_BIN_PATH" && ! -L "$DOT_BIN_PATH" ]]; then
+            echo "ℹ 未检测到 $DOT_BIN_PATH，无需卸载。"
+            return 0
+        fi
+
+        printf "确定要卸载全局命令 %s 吗 (保留个人 dotfiles、备份目录与本地仓库)? (y/N) " "$DOT_BIN_PATH"
+        local confirm_rm="N"
+        if read confirm_rm < /dev/tty 2>/dev/null; then :; else confirm_rm="N"; echo ""; fi
+        if [[ ! "$confirm_rm" =~ ^[Yy]$ ]]; then
+            echo "⏭ 已取消卸载。"
+            return 0
+        fi
+
+        ensure_sudo_ready || return 1
+        if $SUDO rm -f "$DOT_BIN_PATH"; then
+            echo "✔ 已卸载 $DOT_BIN_PATH（个人 dotfiles 配置、备份目录及本地仓库已保留）。"
+        else
+            echo "❌ 卸载失败，请检查权限。"
+            return 1
+        fi
+        return 0
+    fi
+
+    local purge_targets=()
+    local has_bin=false
+    local has_state=false
+    local cloned_repo=""
+
+    if [[ -e "$DOT_BIN_PATH" || -L "$DOT_BIN_PATH" ]]; then
+        has_bin=true
+        purge_targets+=("$DOT_BIN_PATH (全局命令)")
+    fi
+    if [[ -d "$DOTFILES_STATE_DIR" ]]; then
+        has_state=true
+        purge_targets+=("$DOTFILES_STATE_DIR (备份与仓库状态记录)")
+    fi
+
+    local recorded_repo=""
+    if [[ -f "$DOTFILES_REPO_FILE" ]]; then
+        recorded_repo=$(head -n1 "$DOTFILES_REPO_FILE" 2>/dev/null || true)
+    fi
+    if [[ -n "$recorded_repo" && -d "$recorded_repo" ]]; then
+        cloned_repo="$recorded_repo"
+    elif [[ -d "$DOTFILES_DEFAULT_CLONE_DIR" ]] && is_valid_repo_dir "$DOTFILES_DEFAULT_CLONE_DIR"; then
+        cloned_repo="$DOTFILES_DEFAULT_CLONE_DIR"
+    fi
+
+    if [[ -n "$cloned_repo" ]]; then
+        if [[ "$cloned_repo" == "/" || "$cloned_repo" == "$HOME" ]]; then
+            cloned_repo=""
+        elif [[ -n "$SCRIPT_DIR" && "$cloned_repo" == "$SCRIPT_DIR" && "$cloned_repo" != "$DOTFILES_DEFAULT_CLONE_DIR" ]]; then
+            echo "ℹ 检测到当前正从本地仓库目录运行 ($cloned_repo)，为防止误删源码目录，已跳过清除该目录。"
+            cloned_repo=""
+        else
+            purge_targets+=("$cloned_repo (dot 克隆的本地仓库)")
+        fi
+    fi
+
+    if [[ ${#purge_targets[@]} -eq 0 ]]; then
+        echo "ℹ 未发现 $DOT_BIN_PATH、$DOTFILES_STATE_DIR 或 dot 克隆的本地仓库。"
+    else
+        echo "以下 dot 相关文件与目录将被永久清除："
+        local pt
+        for pt in "${purge_targets[@]}"; do
+            echo "   • $pt"
+        done
+        printf "确定彻底清除以上 dot 命令、状态备份与克隆仓库吗? (y/N) "
+        local confirm_purge="N"
+        if read confirm_purge < /dev/tty 2>/dev/null; then :; else confirm_purge="N"; echo ""; fi
+        if [[ ! "$confirm_purge" =~ ^[Yy]$ ]]; then
+            echo "⏭ 已取消清理。"
+            return 0
+        fi
+
+        if [[ "$has_bin" == true ]]; then
+            ensure_sudo_ready || return 1
+            if $SUDO rm -f "$DOT_BIN_PATH"; then
+                echo "✔ 已删除 $DOT_BIN_PATH"
+            else
+                echo "❌ 删除 $DOT_BIN_PATH 失败，请检查权限。"
+                return 1
+            fi
+        fi
+        if [[ "$has_state" == true && -n "$DOTFILES_STATE_DIR" && "$DOTFILES_STATE_DIR" != "$HOME" && "$DOTFILES_STATE_DIR" != "/" ]]; then
+            rm -rf "$DOTFILES_STATE_DIR"
+            echo "✔ 已删除状态与备份目录: $DOTFILES_STATE_DIR"
+        fi
+        if [[ -n "$cloned_repo" ]]; then
+            rm -rf "$cloned_repo"
+            echo "✔ 已删除本地克隆仓库: $cloned_repo"
+        fi
+    fi
+
+    local deployed_candidates=(
+        ".bashrc"
+        ".aliases"
+        ".login_info.sh"
+        ".gitconfig"
+        ".config/starship.toml"
+        ".config/starship-plain.toml"
+        ".config/ghostty/config.ghostty"
+        ".config/ghostty/auto/theme.ghostty"
+        ".config/fish/config.fish"
+        ".config/fish/functions/aliases.fish"
+        ".config/fish/fish_plugins"
+    )
+    local existing_deployed=()
+    local rel_cfg
+    for rel_cfg in "${deployed_candidates[@]}"; do
+        if [[ -f "$HOME/$rel_cfg" || -L "$HOME/$rel_cfg" ]]; then
+            existing_deployed+=("$rel_cfg")
+        fi
+    done
+
+    if [[ ${#existing_deployed[@]} -gt 0 ]]; then
+        echo ""
+        echo "检测到以下可能由 dotfiles 部署的个人配置文件："
+        local ec
+        for ec in "${existing_deployed[@]}"; do
+            echo "   • ~/$ec"
+        done
+        printf "是否一并清理以上个人 dotfiles 配置文件 (删除后不可恢复)? (y/N) "
+        local confirm_dotfiles="N"
+        if read confirm_dotfiles < /dev/tty 2>/dev/null; then :; else confirm_dotfiles="N"; echo ""; fi
+        if [[ "$confirm_dotfiles" =~ ^[Yy]$ ]]; then
+            for ec in "${existing_deployed[@]}"; do
+                rm -f "$HOME/$ec"
+                echo "✔ 已删除 ~/$ec"
+            done
+            rmdir "$HOME/.config/ghostty/auto" 2>/dev/null || true
+            rmdir "$HOME/.config/ghostty" 2>/dev/null || true
+        else
+            echo "✔ 已保留个人 dotfiles 配置文件。"
+        fi
+    fi
+
+    echo "✔ 彻底卸载与清理流程完成。"
+    return 0
 }
 
 ###
@@ -3912,6 +4901,7 @@ run_full_setup() {
     echo "▶ 正在配置其他配置文件..."
     run_git_config true
     run_ghostty_config true
+    run_rime_config true
     run_docker true
     run_ssh true
     echo "▶ 安全工具配置..."
@@ -3993,14 +4983,15 @@ menu_shell_and_aliases() {
 menu_desktop_and_git() {
     while true; do
         echo "------------------------------"
-        echo "=== 终端美化与个人配置 ==="
+        echo "=== 终端美化、输入法与个人配置 ==="
         echo "   1) Starship 提示符安装与 Preset 主题配置"
         echo "   2) 安装编程字体 (JetBrains Maple Mono / JetBrains Mono / OpenMono 等)"
         echo "   3) 安装 Ghostty 终端配置文件"
         echo "   4) 安装与交互配置 Git (.gitconfig)"
-        echo "   5) 一键顺序执行以上全部"
+        echo "   5) 安装与配置 Rime 输入法 (Fcitx5-Rime / IBus-Rime，含五笔/五笔拼音)"
+        echo "   6) 一键顺序执行以上全部"
         echo "   0) 返回主菜单"
-        printf "请输入序号 (0-5): "
+        printf "请输入序号 (0-6): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
@@ -4008,7 +4999,8 @@ menu_desktop_and_git() {
             2) run_fonts false; _menu_pause ;;
             3) run_ghostty_config false; _menu_pause ;;
             4) run_git_config false; _menu_pause ;;
-            5) run_starship false; run_fonts false; run_ghostty_config false; run_git_config false; _menu_pause ;;
+            5) run_rime_config false; _menu_pause ;;
+            6) run_starship false; run_fonts false; run_ghostty_config false; run_git_config false; run_rime_config true; _menu_pause ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -4117,7 +5109,7 @@ run_dot_menu() {
         echo ""
         echo "  -- Shell 与桌面美化 --"
         echo "  [5]  Shell 配置、Aliases 与插件 (更新 Aliases / 主配置 / OMB / Fisher)"
-        echo "  [6]  终端美化与个人配置 (Starship / 多款编程字体 / Ghostty / Git)"
+        echo "  [6]  终端美化、输入法与个人配置 (Starship / 多款编程字体 / Ghostty / Git / Rime)"
         echo ""
         echo "  -- 容器与服务器安全 --"
         echo "  [7]  Docker 安装与 daemon.json 配置 (多安装源 / docker.eallion.com / 禁 IPv6)"
@@ -4128,7 +5120,7 @@ run_dot_menu() {
         echo "  [10] 用户与 sudo 权限配置"
         echo "  [11] 升级 dot 命令 (--update)"
         echo "  [12] 安装 / 修复 dot 命令到 $DOT_BIN_PATH (--install)"
-        echo "  [13] 卸载 dot 命令 (--remove / --uninstall)"
+        echo "  [13] 卸载 / 清理 dot 命令 (--remove / --uninstall / --purge)"
         echo "  [14] 来源模式与 GitHub 加速代理设置"
         echo ""
         echo "  [0]  退出菜单"
@@ -4179,7 +5171,7 @@ run_dot_menu() {
                 _menu_pause
                 ;;
             13)
-                run_dot_remove || true
+                run_dot_remove true || true
                 _menu_pause
                 ;;
             14) menu_source_and_proxy ;;

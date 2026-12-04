@@ -5,7 +5,8 @@
 # 用法: ./install.sh              # 打开 dot 交互式管理菜单
 #       ./install.sh --install    # 安装全局命令 dot (/usr/local/bin/dot)
 #       ./install.sh --update     # 升级 dot 命令
-#       ./install.sh --remove     # 卸载 dot 命令
+#       ./install.sh --remove     # 卸载 dot 命令 (与 --uninstall 等效)
+#       ./install.sh --purge      # 彻底卸载并清理 (也可配合 --remove/--uninstall)
 #       ./install.sh --help
 #
 

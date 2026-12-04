@@ -8,7 +8,7 @@ My dotfiles, keep it simple.
 
 #### 方法一：安装 `dot` 全局命令或直接在线运行
 
-所有环境配置均整合在 `dot` 交互式管理菜单中（含首次完整初始化、APT 软件包、Bash/Fish 与 Aliases 更新、多款编程字体、Starship、Docker、SSH/UFW/Fail2ban、备份与回滚等）。
+所有环境配置均整合在 `dot` 交互式管理菜单中（含首次完整初始化、APT 软件包、Bash/Fish 与 Aliases 更新、多款编程字体、Starship、Rime / Fcitx5-Rime 输入法、Docker、SSH/UFW/Fail2ban、备份与回滚等）。
 
 **1. 安装 `dot` 命令至 `/usr/local/bin/dot`（推荐）：**
 
@@ -41,13 +41,17 @@ curl -fsSL https://cnb.cool/eallion/dotfiles/-/git/raw/main/setup.sh | bash
 | `dot --install` | 安装或修复 `/usr/local/bin/dot` |
 | `dot --update` | 升级 `dot` 至最新版本 |
 | `dot --remove` / `dot --uninstall` | 卸载 `/usr/local/bin/dot`（保留所有个人配置与备份） |
+| `dot --purge` / `dot --remove --purge` | 彻底卸载并清理 `dot`、`~/.config/dotfiles` 备份与本地克隆仓库，并二次询问是否清理已部署个人配置文件 |
 | `dot --help` | 查看帮助信息 |
 
 #### 方法二：克隆仓库本地运行
 
 ```bash
-git clone https://github.com/eallion/dotfiles.git && cd dotfiles
+git clone --recurse-submodules https://github.com/eallion/dotfiles.git && cd dotfiles
 ./install.sh
+
+# 若克隆时未加 --recurse-submodules，或需同步更新 submodule：
+git submodule update --init --recursive
 ```
 
 如需同时安装全局命令：
@@ -74,6 +78,7 @@ git clone https://github.com/eallion/dotfiles.git && cd dotfiles
 - **安全防护**：`mv`/`cp`/`rm` 增加安全提示，`rm` 自动关联 `trash-cli`。
 - sudo 免密码配置 (可选)。
 - 安装 [Starship](https://starship.rs/) 及 [Gruvbox Rainbow Preset](https://starship.rs/presets/gruvbox-rainbow)。
+- 支持安装与配置 **Rime / Fcitx5-Rime / IBus-Rime** 输入法：可选五笔·拼音 (`wubi_pinyin`)、五笔 86 (`wubi86`)、袖珍拼音、朙月拼音、双拼与雾凇拼音，已集成 [`eallion/rime`](https://github.com/eallion/rime) submodule（`rime/`）并保留内置通用模板回退。
 - 可选安装 Git 配置。
 
 **Bash 特性 (Server)：**
