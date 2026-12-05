@@ -1624,6 +1624,109 @@ select_target_shell() {
 
     save_dot_preferences "${SAVED_SOURCE_MODE:-$INSTALL_MODE}" "${SAVED_LOCAL_REPO:-$DOTFILES_DIR}" "$INSTALL_SHELL"
     echo "✔ 已保存目标 Shell: $INSTALL_SHELL"
+
+    if [[ "$force_reselect" != true ]]; then
+        echo ""
+        echo "ℹ 可将 $INSTALL_SHELL 设置为默认登录 Shell；如不需要，请在下一步选择 N，稍后可在 [5] -> [9] 设置。"
+        configure_default_shell "$INSTALL_SHELL" || true
+    else
+        echo "ℹ 如需设置默认登录 Shell，请使用主菜单 [5] -> [9]。"
+    fi
+}
+
+###
+# 设置默认登录 Shell（chsh）
+###
+configure_default_shell() {
+    local target_shell="${1:-${INSTALL_SHELL:-bash}}"
+    local target_user="${2:-${TARGET_USER:-${CURRENT_USER:-$(whoami)}}}"
+    local shell_path=""
+
+    echo "------------------------------"
+    echo "=== 设置默认登录 Shell ==="
+
+    case "$target_shell" in
+        bash) shell_path=$(command -v bash 2>/dev/null || echo "/bin/bash") ;;
+        fish) shell_path=$(command -v fish 2>/dev/null || echo "/usr/bin/fish") ;;
+        /*) shell_path="$target_shell" ;;
+        *)
+            echo "❌ 不支持的 Shell: $target_shell"
+            return 1
+            ;;
+    esac
+
+    if ! id "$target_user" &>/dev/null; then
+        echo "❌ 用户 $target_user 不存在。"
+        return 1
+    fi
+    if [[ ! -x "$shell_path" ]]; then
+        echo "❌ 未找到可执行的 $target_shell ($shell_path)。"
+        if [[ "$target_shell" == "fish" ]]; then
+            echo "   请先安装 fish: sudo apt install fish"
+        fi
+        return 1
+    fi
+
+    local current_shell
+    current_shell=$(getent passwd "$target_user" 2>/dev/null | awk -F: '{print $NF}')
+    local current_real shell_real
+    current_real=$(readlink -f "$current_shell" 2>/dev/null || echo "$current_shell")
+    shell_real=$(readlink -f "$shell_path" 2>/dev/null || echo "$shell_path")
+
+    echo "用户: $target_user"
+    echo "当前默认 Shell: ${current_shell:-未知}"
+    echo "目标 Shell: $shell_path"
+
+    if [[ "$current_shell" == "$shell_path" || ( -n "$current_real" && "$current_real" == "$shell_real" ) ]]; then
+        echo "✔ $target_user 的默认 Shell 已经是 $target_shell。"
+        return 0
+    fi
+
+    if ! _confirm_action "是否将 $target_user 的默认 Shell 设置为 $shell_path? (y/N)" "N"; then
+        echo "⏭ 已取消。"
+        return 0
+    fi
+
+    if ! grep -qx "$shell_path" /etc/shells 2>/dev/null; then
+        echo "⚠ $shell_path 不在 /etc/shells 中，chsh 可能会拒绝。"
+        if _confirm_action "是否将 $shell_path 追加到 /etc/shells? (Y/n)" "Y"; then
+            ensure_sudo_ready || return 1
+            if ! echo "$shell_path" | $SUDO tee -a /etc/shells >/dev/null; then
+                echo "❌ 写入 /etc/shells 失败。"
+                return 1
+            fi
+            echo "✔ 已添加 $shell_path 到 /etc/shells"
+        else
+            echo "⏭ 已取消。"
+            return 0
+        fi
+    fi
+
+    local chsh_ok=false
+    if [[ "$EUID" -eq 0 ]]; then
+        chsh -s "$shell_path" "$target_user" && chsh_ok=true
+    elif [[ "$target_user" == "$(whoami)" ]]; then
+        chsh -s "$shell_path" && chsh_ok=true
+    else
+        ensure_sudo_ready || return 1
+        $SUDO chsh -s "$shell_path" "$target_user" && chsh_ok=true
+    fi
+
+    if [[ "$chsh_ok" != true ]]; then
+        echo "❌ 设置默认 Shell 失败。"
+        return 1
+    fi
+
+    local new_shell
+    new_shell=$(getent passwd "$target_user" 2>/dev/null | awk -F: '{print $NF}')
+    if [[ "$new_shell" == "$shell_path" ]]; then
+        echo "✔ 已将 $target_user 的默认 Shell 设置为 $shell_path"
+        echo "ℹ 重新登录后生效（当前会话仍使用 ${current_shell:-原 Shell}）。"
+        return 0
+    fi
+
+    echo "❌ 设置后校验失败，当前仍为: ${new_shell:-未知}"
+    return 1
 }
 
 run_backup() {
@@ -5379,6 +5482,34 @@ menu_uninstall_shell_and_aliases() {
     done
 }
 
+menu_set_default_shell() {
+    local login_user current_shell bash_path fish_path
+    login_user="${TARGET_USER:-${CURRENT_USER:-$(whoami)}}"
+    bash_path=$(command -v bash 2>/dev/null || echo "/bin/bash")
+    fish_path=$(command -v fish 2>/dev/null || true)
+    [[ -z "$fish_path" ]] && fish_path="/usr/bin/fish (未安装)"
+
+    while true; do
+        current_shell=$(getent passwd "$login_user" 2>/dev/null | awk -F: '{print $NF}')
+        echo "------------------------------"
+        echo "=== 设置默认登录 Shell ==="
+        echo "当前用户: $login_user"
+        echo "当前默认 Shell: ${current_shell:-未知}"
+        echo "   1) Bash ($bash_path)"
+        echo "   2) Fish ($fish_path)"
+        echo "   0) 返回"
+        printf "请选择 (0-2): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) configure_default_shell bash "$login_user" || true; _menu_pause ;;
+            2) configure_default_shell fish "$login_user" || true; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
 menu_shell_and_aliases() {
     while true; do
         echo "------------------------------"
@@ -5391,8 +5522,9 @@ menu_shell_and_aliases() {
         echo "   6) 安装 Oh My Bash 与 Starship 插件"
         echo "   7) 安装 Fisher 与 Fish 插件"
         echo "   8) 卸载 / 删除 / 还原 Shell 配置与插件"
+        echo "   9) 设置默认登录 Shell (Bash / Fish)"
         echo "   0) 返回主菜单"
-        printf "请输入序号 (0-8): "
+        printf "请输入序号 (0-9): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
@@ -5412,6 +5544,7 @@ menu_shell_and_aliases() {
             6) run_omb false; _menu_pause ;;
             7) ensure_fish_installed false && install_fisher_plugins; _menu_pause ;;
             8) menu_uninstall_shell_and_aliases ;;
+            9) menu_set_default_shell ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -6102,7 +6235,7 @@ run_dot_menu() {
         _print_menu_item "4" "包管理与运行时扩展" "APT 源 DEB822 / deb-get / Mise" "$C_NUM"
         echo ""
         printf "  %sShell 与桌面美化%s\n" "$C_SECTION" "$C_RESET"
-        _print_menu_item "5" "Shell 配置、Aliases 与插件" "更新 Aliases / 主配置 / OMB / Fisher" "$C_NUM"
+        _print_menu_item "5" "Shell 配置、Aliases 与插件" "更新 Aliases / 主配置 / 默认 Shell / OMB / Fisher" "$C_NUM"
         _print_menu_item "6" "终端美化、输入法与个人配置" "Starship / 字体 / Ghostty / Git / Rime" "$C_NUM"
         echo ""
         printf "  %s容器与服务器安全%s\n" "$C_SECTION" "$C_RESET"
