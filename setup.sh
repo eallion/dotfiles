@@ -5082,6 +5082,21 @@ menu_source_and_proxy() {
     done
 }
 
+_print_menu_item() {
+    local num="$1"
+    local title="$2"
+    local desc="${3:-}"
+    local num_color="${4:-$C_NUM}"
+    local pad=" "
+    [[ ${#num} -eq 1 ]] && pad="  "
+
+    if [[ -n "$desc" ]]; then
+        printf "  %s[%s]%s%s%s %s(%s)%s\n" "$num_color" "$num" "$C_RESET" "$pad" "$title" "$C_DESC" "$desc" "$C_RESET"
+    else
+        printf "  %s[%s]%s%s%s\n" "$num_color" "$num" "$C_RESET" "$pad" "$title"
+    fi
+}
+
 run_dot_menu() {
     handle_root_and_sudo true false
     load_dot_preferences
@@ -5093,46 +5108,66 @@ run_dot_menu() {
 
     cd ~
 
+    local C_RESET="" C_TITLE="" C_BORDER="" C_KEY="" C_VAL="" C_OK="" C_WARN="" C_SECTION="" C_NUM="" C_NUM_PRIMARY="" C_NUM_EXIT="" C_DESC=""
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+        C_RESET=$'\033[0m'
+        C_TITLE=$'\033[1;36m'
+        C_BORDER=$'\033[2;36m'
+        C_KEY=$'\033[2m'
+        C_VAL=$'\033[1;37m'
+        C_OK=$'\033[32m'
+        C_WARN=$'\033[33m'
+        C_SECTION=$'\033[1;33m'
+        C_NUM=$'\033[1;36m'
+        C_NUM_PRIMARY=$'\033[1;32m'
+        C_NUM_EXIT=$'\033[2m'
+        C_DESC=$'\033[2m'
+    fi
+
     while true; do
         local dot_state="未安装"
-        [[ -x "$DOT_BIN_PATH" ]] && dot_state="已安装 ($DOT_BIN_PATH)"
+        local dot_state_color="$C_WARN"
+        if [[ -x "$DOT_BIN_PATH" ]]; then
+            dot_state="已安装 ($DOT_BIN_PATH)"
+            dot_state_color="$C_OK"
+        fi
         local src_state="在线远程"
         [[ "$INSTALL_MODE" == "local" ]] && src_state="本地 ($DOTFILES_DIR)"
 
         echo ""
-        echo "========================================================================"
-        echo "                         Dotfiles 管理菜单 (dot)"
-        echo "========================================================================"
-        echo "  系统: $DISTRO_NAME $DISTRO_VERSION | 环境: $ENV_DESC"
-        echo "  用户: $(whoami) | 目标 Shell: $INSTALL_SHELL | 来源: $src_state"
-        echo "  dot 状态: $dot_state"
-        echo "------------------------------------------------------------------------"
-        echo "  [1]  完整首次全流程配置 (新机器推荐)"
-        echo "  [2]  切换当前目标 Shell (当前: $INSTALL_SHELL)"
+        printf "%s========================================================================%s\n" "$C_BORDER" "$C_RESET"
+        printf "%s                         Dotfiles 管理菜单 (dot)%s\n" "$C_TITLE" "$C_RESET"
+        printf "%s------------------------------------------------------------------------%s\n" "$C_BORDER" "$C_RESET"
+        printf "  %s系统:%s %s%s %s%s  %s|%s  %s环境:%s %s%s%s\n" "$C_KEY" "$C_RESET" "$C_VAL" "$DISTRO_NAME" "$DISTRO_VERSION" "$C_RESET" "$C_KEY" "$C_RESET" "$C_KEY" "$C_RESET" "$C_VAL" "$ENV_DESC" "$C_RESET"
+        printf "  %s用户:%s %s%s%s  %s|%s  %s目标 Shell:%s %s%s%s  %s|%s  %s来源:%s %s%s%s\n" "$C_KEY" "$C_RESET" "$C_VAL" "$(whoami)" "$C_RESET" "$C_KEY" "$C_RESET" "$C_KEY" "$C_RESET" "$C_VAL" "$INSTALL_SHELL" "$C_RESET" "$C_KEY" "$C_RESET" "$C_KEY" "$C_RESET" "$C_VAL" "$src_state" "$C_RESET"
+        printf "  %sdot 状态:%s %s%s%s\n" "$C_KEY" "$C_RESET" "$dot_state_color" "$dot_state" "$C_RESET"
+        printf "%s------------------------------------------------------------------------%s\n" "$C_BORDER" "$C_RESET"
+        _print_menu_item "1" "完整首次全流程配置" "新机器推荐" "$C_NUM_PRIMARY"
+        _print_menu_item "2" "切换当前目标 Shell" "当前: $INSTALL_SHELL" "$C_NUM"
         echo ""
-        echo "  -- 软件与环境安装 --"
-        echo "  [3]  APT 软件包安装 (基础工具 / CLI 工具 / Fish)"
-        echo "  [4]  包管理与运行时扩展 (APT 源 DEB822 / deb-get / Mise)"
+        printf "  %s软件与环境安装%s\n" "$C_SECTION" "$C_RESET"
+        _print_menu_item "3" "APT 软件包安装" "基础工具 / CLI 工具 / Fish" "$C_NUM"
+        _print_menu_item "4" "包管理与运行时扩展" "APT 源 DEB822 / deb-get / Mise" "$C_NUM"
         echo ""
-        echo "  -- Shell 与桌面美化 --"
-        echo "  [5]  Shell 配置、Aliases 与插件 (更新 Aliases / 主配置 / OMB / Fisher)"
-        echo "  [6]  终端美化、输入法与个人配置 (Starship / 多款编程字体 / Ghostty / Git / Rime)"
+        printf "  %sShell 与桌面美化%s\n" "$C_SECTION" "$C_RESET"
+        _print_menu_item "5" "Shell 配置、Aliases 与插件" "更新 Aliases / 主配置 / OMB / Fisher" "$C_NUM"
+        _print_menu_item "6" "终端美化、输入法与个人配置" "Starship / 字体 / Ghostty / Git / Rime" "$C_NUM"
         echo ""
-        echo "  -- 容器与服务器安全 --"
-        echo "  [7]  Docker 安装与 daemon.json 配置 (多安装源 / docker.eallion.com / 禁 IPv6)"
-        echo "  [8]  服务器安全加固 (一键 SSH+UFW+Fail2ban / 单项 / ufw-docker)"
+        printf "  %s容器与服务器安全%s\n" "$C_SECTION" "$C_RESET"
+        _print_menu_item "7" "Docker 安装与 daemon.json 配置" "多安装源 / docker.eallion.com / 禁 IPv6" "$C_NUM"
+        _print_menu_item "8" "服务器安全加固" "一键 SSH+UFW+Fail2ban / 单项 / ufw-docker" "$C_NUM"
         echo ""
-        echo "  -- 备份、源与 dot 自管理 --"
-        echo "  [9]  配置文件备份与回滚 (备份 / 恢复 / 清除)"
-        echo "  [10] 用户与 sudo 权限配置"
-        echo "  [11] 升级 dot 命令 (--update)"
-        echo "  [12] 安装 / 修复 dot 命令到 $DOT_BIN_PATH (--install)"
-        echo "  [13] 卸载 / 清理 dot 命令 (--remove / --uninstall / --purge)"
-        echo "  [14] 来源模式与 GitHub 加速代理设置"
+        printf "  %s备份、源与 dot 自管理%s\n" "$C_SECTION" "$C_RESET"
+        _print_menu_item "9" "配置文件备份与回滚" "备份 / 恢复 / 清除" "$C_NUM"
+        _print_menu_item "10" "用户与 sudo 权限配置" "" "$C_NUM"
+        _print_menu_item "11" "升级 dot 命令" "--update" "$C_NUM"
+        _print_menu_item "12" "安装 / 修复 dot 命令" "$DOT_BIN_PATH / --install" "$C_NUM"
+        _print_menu_item "13" "卸载 / 清理 dot 命令" "--remove / --uninstall / --purge" "$C_NUM"
+        _print_menu_item "14" "来源模式与 GitHub 加速代理设置" "" "$C_NUM"
         echo ""
-        echo "  [0]  退出菜单"
-        echo "========================================================================"
-        printf "请输入操作编号 (0-14): "
+        _print_menu_item "0" "退出菜单" "" "$C_NUM_EXIT"
+        printf "%s========================================================================%s\n" "$C_BORDER" "$C_RESET"
+        printf "%s请输入操作编号 (0-14):%s " "$C_VAL" "$C_RESET"
 
         local choice=""
         if read choice < /dev/tty 2>/dev/null; then :; else choice="0"; echo ""; fi
