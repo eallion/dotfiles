@@ -41,3 +41,6 @@ keybind = ctrl+w=close_tab
 keybind = ctrl+shift+enter=new_split:right
 keybind = ctrl+alt+enter=new_split:down
 keybind = ctrl+shift+w=close_surface
+
+# 动态主题文件（由 dotfiles 安装；文件不存在时 Ghostty 会忽略）
+config-file = auto/theme.ghostty

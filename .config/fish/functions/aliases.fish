@@ -1,14 +1,9 @@
 # Abbreviations
 
-abbr --add 1 cd -1
-abbr --add 2 cd -2
-abbr --add 3 cd -3
-abbr --add 4 cd -4
-abbr --add 5 cd -5
-abbr --add 6 cd -6
-abbr --add 7 cd -7
-abbr --add 8 cd -8
-abbr --add 9 cd -9
+# 数字目录跳转：Fish 使用原生 prevd，等价于 zsh 的 cd -N
+for i in (seq 1 9)
+    abbr --add $i "prevd $i"
+end
 abbr --add al sudo apt list
 abbr --add alr "sudo apt list | rg"
 abbr --add c clear
@@ -100,7 +95,7 @@ abbr --add grmv git remote rename
 abbr --add groh git reset origin/HEAD --hard
 abbr --add grrm git remote remove
 abbr --add grset git remote set-url
-abbr --add grt "cd (git rev-parse --show-toplevel ^/dev/null; or echo .)"
+abbr --add grt "cd (git rev-parse --show-toplevel 2>/dev/null; or echo .)"
 abbr --add gru git reset --
 abbr --add gs git status
 abbr --add gsb git status --branch

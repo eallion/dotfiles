@@ -153,19 +153,23 @@ run_rollback() {
     fi
 
     local backups_list
-    backups_list=$(find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -r | head -10)
+    backups_list=$(find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -10 | cut -d' ' -f2-)
     if [[ -z "$backups_list" ]]; then
         echo "❌ 未找到任何时间戳备份目录。"
         return 1
     fi
 
     echo "=== 配置回滚 ==="
-    echo "可用备份:"
+    echo "可用备份 (按修改时间从新到旧):"
     echo "$backups_list"
     echo ""
 
     local latest_backup
     latest_backup=$(echo "$backups_list" | head -n1)
+
+    if [[ "$latest_backup" == rime_* ]]; then
+        echo "ℹ 最新备份是 Rime/Fcitx5 专用备份，将只恢复其中包含的文件。"
+    fi
 
     printf "使用最新备份 '%s' 进行回滚? (y/N) " "$latest_backup"
     local confirm_rollback="N"
@@ -1631,22 +1635,19 @@ run_backup() {
 
     local do_backup="Y"
     if [[ "$ask_confirm" == true ]]; then
-        do_backup="N"
-        printf "是否备份现有的配置文件? (y/N) "
-        if read do_backup < /dev/tty; then :; else do_backup="N"; echo ""; fi
+        printf "是否备份现有的配置文件? (Y/n) "
+        if read do_backup < /dev/tty; then :; else do_backup="Y"; echo ""; fi
+        [[ -z "$do_backup" ]] && do_backup="Y"
     fi
 
     if [[ "$do_backup" =~ ^[Yy]$ ]]; then
         mkdir -p "$backup_path"
         local backup_files=()
 
-        if [[ "$INSTALL_SHELL" == "bash" ]]; then
-            backup_files+=(".bashrc" ".aliases")
-        elif [[ "$INSTALL_SHELL" == "fish" ]]; then
-            backup_files+=(".config/fish/config.fish" ".config/fish/functions/aliases.fish" ".config/fish/fish_plugins")
-        else
-            backup_files+=(".bashrc" ".aliases" ".config/fish/config.fish" ".config/fish/functions/aliases.fish" ".config/fish/fish_plugins")
-        fi
+        # 无论当前目标 Shell 是哪一种，都把两套配置纳入备份，
+        # 避免在菜单中交叉安装 Bash / Fish 配置时丢失未选中的那一套。
+        backup_files+=(".bashrc" ".aliases")
+        backup_files+=(".config/fish/config.fish" ".config/fish/functions/aliases.fish" ".config/fish/fish_plugins")
 
         for common_cfg in ".gitconfig" ".login_info.sh" ".config/starship.toml" ".config/starship-plain.toml" ".config/ghostty/config.ghostty" ".config/ghostty/auto/theme.ghostty"; do
             if [ -f "$HOME/$common_cfg" ]; then
@@ -1825,8 +1826,9 @@ run_apt_packages() {
             echo "   3) 仅安装基础工具 (${BASIC_APT_PKGS[*]})"
             echo "   4) 仅安装 Bash 精简 CLI 工具 (${BASH_CLI_APT_PKGS[*]})"
         fi
+        echo "   5) 卸载已安装的扩展 CLI / Fish 软件包 (多选移除)"
         echo "   0) 返回"
-        printf "请输入序号 (0-4，默认 1): "
+        printf "请输入序号 (0-5，默认 1): "
 
         local apt_choice="1"
         if read apt_choice < /dev/tty 2>/dev/null; then :; else apt_choice="0"; echo ""; fi
@@ -1855,6 +1857,10 @@ run_apt_packages() {
                 else
                     run_bash_cli_tools
                 fi
+                break
+                ;;
+            5)
+                uninstall_apt_packages
                 break
                 ;;
             0)
@@ -1995,7 +2001,7 @@ run_starship() {
                     echo "✔ 主配置已成功写入: $chosen_preset"
                 else
                     echo "⚠ starship preset 命令执行失败，尝试获取本地仓库/远程模板..."
-                    get_config_file ".config/starship.toml" "$HOME/.config/starship.toml"
+                    get_config_file ".config/starship.toml" "$HOME/.config/starship.toml" || true
                 fi
             fi
             echo "------------------------------"
@@ -2297,11 +2303,16 @@ run_fish_aliases() {
                 echo 'if type -q nvim' >> "$HOME/.config/fish/functions/aliases.fish"
                 echo '    abbr --add vim nvim' >> "$HOME/.config/fish/functions/aliases.fish"
                 echo 'end' >> "$HOME/.config/fish/functions/aliases.fish"
+                echo "✔ 已添加 vim -> nvim 的 fish 缩写"
+            else
+                echo "ℹ aliases.fish 已包含 vim -> nvim 缩写"
             fi
-            echo "✔ 已添加 vim -> nvim 的 fish 缩写"
         fi
         echo "✔ 已更新 ~/.config/fish/functions/aliases.fish"
         echo "ℹ 若当前处于 Fish 会话，可执行: source ~/.config/fish/functions/aliases.fish"
+    else
+        echo "⚠ 无法获取 aliases.fish，已保留原文件。"
+        return 1
     fi
 }
 
@@ -2315,18 +2326,26 @@ run_fish_config() {
         echo "⏭ 跳过 Fish 配置文件安装。"
     else
         echo "▶ 正在配置选中的 Fish 文件..."
+        local fish_failed=false
+        local fish_config_ok=false
+
         if [[ "$selected_fish_cfg" == *"ALL"* || "$selected_fish_cfg" == *"config.fish"* ]]; then
-            get_config_file ".config/fish/config.fish" "$HOME/.config/fish/config.fish"
-            get_config_file ".config/starship-plain.toml" "$HOME/.config/starship-plain.toml" 2>/dev/null || true
-            echo "✔ 已安装 ~/.config/fish/config.fish"
+            if get_config_file ".config/fish/config.fish" "$HOME/.config/fish/config.fish"; then
+                fish_config_ok=true
+                get_config_file ".config/starship-plain.toml" "$HOME/.config/starship-plain.toml" 2>/dev/null || true
+                echo "✔ 已安装 ~/.config/fish/config.fish"
+            else
+                fish_failed=true
+                echo "⚠ ~/.config/fish/config.fish 未安装，已保留原文件。"
+            fi
         fi
 
         if [[ "$selected_fish_cfg" == *"ALL"* || "$selected_fish_cfg" == *"aliases.fish"* ]]; then
-            run_fish_aliases
+            run_fish_aliases || fish_failed=true
         fi
 
         if [[ "$selected_fish_cfg" == *"ALL"* || "$selected_fish_cfg" == *"config.fish"* ]]; then
-            if ! grep -q 'functions/aliases.fish' "$HOME/.config/fish/config.fish" 2>/dev/null; then
+            if [[ "$fish_config_ok" == true ]] && ! grep -q 'functions/aliases.fish' "$HOME/.config/fish/config.fish" 2>/dev/null; then
                 echo '' >> "$HOME/.config/fish/config.fish"
                 echo '    if test -f $HOME/.config/fish/functions/aliases.fish' >> "$HOME/.config/fish/config.fish"
                 echo '        source $HOME/.config/fish/functions/aliases.fish' >> "$HOME/.config/fish/config.fish"
@@ -2336,16 +2355,28 @@ run_fish_config() {
         fi
 
         if [[ "$selected_fish_cfg" == *"ALL"* || "$selected_fish_cfg" == *"fish_plugins"* ]]; then
-            get_config_file ".config/fish/fish_plugins" "$HOME/.config/fish/fish_plugins"
-            echo "✔ 已安装 ~/.config/fish/fish_plugins"
+            if get_config_file ".config/fish/fish_plugins" "$HOME/.config/fish/fish_plugins"; then
+                echo "✔ 已安装 ~/.config/fish/fish_plugins"
+            else
+                fish_failed=true
+                echo "⚠ ~/.config/fish/fish_plugins 未安装，已保留原文件。"
+            fi
         fi
 
         if [[ "$selected_fish_cfg" == *"ALL"* || "$selected_fish_cfg" == *".login_info.sh"* ]]; then
-            get_config_file ".login_info.sh" "$HOME/.login_info.sh"
-            echo "✔ 已安装 ~/.login_info.sh"
+            if get_config_file ".login_info.sh" "$HOME/.login_info.sh"; then
+                echo "✔ 已安装 ~/.login_info.sh"
+            else
+                fish_failed=true
+                echo "⚠ ~/.login_info.sh 未安装，已保留原文件。"
+            fi
         fi
 
-        echo "✔ Fish 选中的配置文件已全部配置完成。"
+        if [[ "$fish_failed" == true ]]; then
+            echo "⚠ Fish 配置安装存在失败项，失败的文件已保留原内容。"
+        else
+            echo "✔ Fish 选中的配置文件已全部配置完成。"
+        fi
     fi
     echo "------------------------------"
 }
@@ -2501,11 +2532,16 @@ run_bash_aliases() {
         if command -v nvim &>/dev/null; then
             if ! grep -q "alias vim='nvim'" "$HOME/.aliases" 2>/dev/null; then
                 echo "alias vim='nvim'" >> "$HOME/.aliases"
+                echo "✔ 已添加 alias vim='nvim' 到 ~/.aliases"
+            else
+                echo "ℹ .aliases 已包含 vim -> nvim 别名"
             fi
-            echo "✔ 已添加 alias vim='nvim' 到 ~/.aliases"
         fi
         echo "✔ 已更新 ~/.aliases"
         echo "ℹ 若当前处于 Bash 会话，可执行: source ~/.aliases"
+    else
+        echo "⚠ 无法获取 .aliases，已保留原文件。"
+        return 1
     fi
 }
 
@@ -2519,22 +2555,36 @@ run_bash_config() {
         echo "⏭ 跳过 Bash 配置文件安装。"
     else
         echo "▶ 正在配置选中的 Bash 文件..."
+        local bash_failed=false
+
         if [[ "$selected_bash_cfg" == *"ALL"* || "$selected_bash_cfg" == *".bashrc"* ]]; then
-            get_config_file ".bashrc" "$HOME/.bashrc"
-            get_config_file ".config/starship-plain.toml" "$HOME/.config/starship-plain.toml" 2>/dev/null || true
-            echo "✔ 已安装 ~/.bashrc"
+            if get_config_file ".bashrc" "$HOME/.bashrc"; then
+                get_config_file ".config/starship-plain.toml" "$HOME/.config/starship-plain.toml" 2>/dev/null || true
+                echo "✔ 已安装 ~/.bashrc"
+            else
+                bash_failed=true
+                echo "⚠ ~/.bashrc 未安装，已保留原文件。"
+            fi
         fi
 
         if [[ "$selected_bash_cfg" == *"ALL"* || "$selected_bash_cfg" == *".aliases"* ]]; then
-            run_bash_aliases
+            run_bash_aliases || bash_failed=true
         fi
 
         if [[ "$selected_bash_cfg" == *"ALL"* || "$selected_bash_cfg" == *".login_info.sh"* ]]; then
-            get_config_file ".login_info.sh" "$HOME/.login_info.sh"
-            echo "✔ 已安装 ~/.login_info.sh"
+            if get_config_file ".login_info.sh" "$HOME/.login_info.sh"; then
+                echo "✔ 已安装 ~/.login_info.sh"
+            else
+                bash_failed=true
+                echo "⚠ ~/.login_info.sh 未安装，已保留原文件。"
+            fi
         fi
 
-        echo "✔ Bash 选中的配置文件已全部配置完成。"
+        if [[ "$bash_failed" == true ]]; then
+            echo "⚠ Bash 配置安装存在失败项，失败的文件已保留原内容。"
+        else
+            echo "✔ Bash 选中的配置文件已全部配置完成。"
+        fi
     fi
     echo "------------------------------"
 }
@@ -2834,13 +2884,15 @@ run_git_config() {
             echo "▶ 检测到未安装 git，正在自动安装..."
             ensure_apt_updated && $SUDO apt-get install -y git
         fi
-        echo "▶ 正在配置 Git 配置..."
-        get_config_file ".gitconfig" "$HOME/.gitconfig"
-
         local existing_git_name existing_git_email existing_git_key
+        # 必须在写入模板前读取，否则会被仓库自带的 bot 身份覆盖
         existing_git_name=$(git config --global user.name 2>/dev/null || true)
         existing_git_email=$(git config --global user.email 2>/dev/null || true)
         existing_git_key=$(git config --global user.signingkey 2>/dev/null || true)
+
+        echo "▶ 正在配置 Git 配置..."
+        local git_cfg_ok=true
+        get_config_file ".gitconfig" "$HOME/.gitconfig" || git_cfg_ok=false
 
         if [[ "$existing_git_name" =~ (github-actions|bot) ]]; then
             existing_git_name=""
@@ -2922,7 +2974,11 @@ run_git_config() {
             done
         fi
 
-        echo "✔ Git 配置已安装。"
+        if [[ "$git_cfg_ok" == true ]]; then
+            echo "✔ Git 配置已安装。"
+        else
+            echo "⚠ Git 配置文件获取失败，已保留现有配置并写入用户信息。"
+        fi
     else
         echo "⏭ 跳过 Git 配置。"
     fi
@@ -2941,9 +2997,14 @@ run_ghostty_config() {
     if [[ "$install_ghostty" =~ ^[Yy]$ ]]; then
         echo "▶ 正在下载 Ghostty 配置..."
         mkdir -p "$HOME/.config/ghostty/auto"
-        get_config_file ".config/ghostty/config.ghostty" "$HOME/.config/ghostty/config.ghostty"
-        get_config_file ".config/ghostty/auto/theme.ghostty" "$HOME/.config/ghostty/auto/theme.ghostty"
-        echo "✔ Ghostty 配置已安装。"
+        local ghostty_ok=true
+        get_config_file ".config/ghostty/config.ghostty" "$HOME/.config/ghostty/config.ghostty" || ghostty_ok=false
+        get_config_file ".config/ghostty/auto/theme.ghostty" "$HOME/.config/ghostty/auto/theme.ghostty" || ghostty_ok=false
+        if [[ "$ghostty_ok" == true ]]; then
+            echo "✔ Ghostty 配置已安装。"
+        else
+            echo "⚠ Ghostty 配置存在下载失败项，失败的文件已保留原内容。"
+        fi
     else
         echo "⏭ 跳过 Ghostty 配置。"
     fi
@@ -4912,6 +4973,241 @@ _menu_pause() {
     read -r _ < /dev/tty 2>/dev/null || true
 }
 
+_confirm_action() {
+    local prompt="$1"
+    local default_ans="${2:-N}"
+    local ans="$default_ans"
+    printf "%s " "$prompt"
+    if read ans < /dev/tty 2>/dev/null; then :; else ans="$default_ans"; echo ""; fi
+    [[ -z "$ans" ]] && ans="$default_ans"
+    [[ "$ans" =~ ^[Yy]$ ]]
+}
+
+_purge_apt_pkgs() {
+    local assume_yes=false
+    if [[ "${1:-}" == "--yes" ]]; then
+        assume_yes=true
+        shift
+    fi
+    local installed=()
+    local p
+    for p in "$@"; do
+        if dpkg -l "$p" 2>/dev/null | grep -q "^ii"; then
+            installed+=("$p")
+        fi
+    done
+    if [[ ${#installed[@]} -eq 0 ]]; then
+        echo "ℹ 未检测到已安装的对应 APT 软件包 (${*})。"
+        return 0
+    fi
+    echo "将卸载以下 APT 软件包: ${installed[*]}"
+    if [[ "$assume_yes" == true ]] || _confirm_action "确定执行 apt-get purge 卸载吗? (y/N)" "N"; then
+        ensure_sudo_ready || return 1
+        $SUDO apt-get purge -y "${installed[@]}" || echo "⚠ 部分软件包卸载异常。"
+        $SUDO apt-get autoremove -y 2>/dev/null || true
+        echo "✔ 选定软件包已卸载。"
+    else
+        echo "⏭ 已取消卸载。"
+    fi
+}
+
+uninstall_apt_packages() {
+    echo "=== 卸载已安装的扩展 CLI / Fish 软件包 ==="
+    local candidates=("fish" "neovim" "jq" "ncurses-term" "${FISH_CLI_APT_PKGS[@]}")
+    local installed_list=()
+    local p
+    for p in "${candidates[@]}"; do
+        if dpkg -l "$p" 2>/dev/null | grep -q "^ii"; then
+            if [[ " ${installed_list[*]} " != *" $p "* ]]; then
+                installed_list+=("$p")
+            fi
+        fi
+    done
+    if [[ ${#installed_list[@]} -eq 0 ]]; then
+        echo "ℹ 未检测到可卸载的扩展软件包。"
+        return 0
+    fi
+
+    local selected
+    selected=$(select_tools "选择要卸载的软件包 (空格多选，默认不选)" "${installed_list[@]}" "SKIP")
+    if [[ "$selected" == *"SKIP"* ]] || [[ -z "$selected" ]]; then
+        echo "⏭ 跳过软件包卸载。"
+        return 0
+    fi
+
+    local to_remove=()
+    local item
+    for item in $selected; do
+        [[ "$item" != "SKIP"* && "$item" != "ALL"* ]] && to_remove+=("$item")
+    done
+    if [[ ${#to_remove[@]} -eq 0 ]]; then
+        echo "⏭ 未选择任何软件包。"
+        return 0
+    fi
+
+    if [[ " ${to_remove[*]} " == *" fish "* ]]; then
+        init_user_context
+        local login_user="${TARGET_USER:-${CURRENT_USER:-$(whoami)}}"
+        local cur_login_sh
+        cur_login_sh=$(getent passwd "$login_user" 2>/dev/null | awk -F: '{print $NF}')
+        if [[ "$(basename "${cur_login_sh:-}")" == "fish" ]]; then
+            echo "⚠ 用户 $login_user 的登录 Shell 为 fish，直接卸载可能导致下次无法登录。"
+            if _confirm_action "是否先将用户 $login_user 的登录 Shell 切回 /bin/bash? (Y/n)" "Y"; then
+                if ensure_sudo_ready; then
+                    $SUDO chsh -s /bin/bash "$login_user" || true
+                fi
+            fi
+
+            cur_login_sh=$(getent passwd "$login_user" 2>/dev/null | awk -F: '{print $NF}')
+            if [[ "$(basename "${cur_login_sh:-}")" == "fish" ]]; then
+                echo "⚠ 用户 $login_user 的登录 Shell 仍为 fish。卸载 fish 后可能无法登录。"
+                if ! _confirm_action "仍要继续卸载 fish 吗? (y/N)" "N"; then
+                    local filtered=()
+                    local it
+                    for it in "${to_remove[@]}"; do
+                        [[ "$it" != "fish" ]] && filtered+=("$it")
+                    done
+                    to_remove=("${filtered[@]}")
+                    echo "⏭ 已从卸载列表移除 fish。"
+                fi
+            fi
+        fi
+    fi
+
+    if [[ ${#to_remove[@]} -eq 0 ]]; then
+        echo "⏭ 未选择可卸载的软件包。"
+        return 0
+    fi
+
+    _purge_apt_pkgs "${to_remove[@]}"
+    if [[ " ${to_remove[*]} " == *" bat "* ]] && [[ -L "$HOME/.local/bin/bat" ]]; then
+        if ! dpkg -l bat 2>/dev/null | grep -q "^ii"; then
+            rm -f "$HOME/.local/bin/bat"
+        fi
+    fi
+    if [[ " ${to_remove[*]} " == *" fd-find "* ]] && [[ -L /usr/local/bin/fd ]]; then
+        if ! dpkg -l fd-find 2>/dev/null | grep -q "^ii"; then
+            $SUDO rm -f /usr/local/bin/fd 2>/dev/null || true
+        fi
+    fi
+}
+
+uninstall_apt_modernize() {
+    echo "=== 移除 APT i386 架构修复 Hook ==="
+    local targets=("/usr/local/bin/apt-sources-fix-amd64" "/etc/apt/apt.conf.d/99-sources-amd64")
+    local any=false
+    for t in "${targets[@]}"; do [[ -e "$t" ]] && any=true; done
+    if [[ "$any" == true ]]; then
+        if _confirm_action "确定移除 /usr/local/bin/apt-sources-fix-amd64 与 99-sources-amd64 吗? (y/N)" "N"; then
+            ensure_sudo_ready || return 1
+            $SUDO rm -f /usr/local/bin/apt-sources-fix-amd64 /etc/apt/apt.conf.d/99-sources-amd64
+            echo "✔ 已移除 APT i386 架构修复 Hook。"
+        else
+            echo "⏭ 已取消。"
+        fi
+    else
+        echo "ℹ 未检测到 APT i386 架构修复 Hook。"
+    fi
+    if compgen -G "/etc/apt/sources.list.d/*.list.bak" >/dev/null 2>&1; then
+        echo "ℹ 提示: /etc/apt/sources.list.d/ 下保留有 apt modernize-sources 生成的 .list.bak 备份，可按需手动还原。"
+    fi
+}
+
+uninstall_deb_get() {
+    echo "=== 卸载 deb-get 与 eallion 源 ==="
+    if [[ -f /etc/deb-get/eallion.repo ]]; then
+        if _confirm_action "是否删除 /etc/deb-get/eallion.repo? (y/N)" "N"; then
+            ensure_sudo_ready || return 1
+            if $SUDO rm -f /etc/deb-get/eallion.repo; then
+                echo "✔ 已删除 /etc/deb-get/eallion.repo"
+            else
+                echo "❌ 删除 /etc/deb-get/eallion.repo 失败。"
+            fi
+        else
+            echo "⏭ 已取消删除 eallion 源。"
+        fi
+    fi
+    if command -v deb-get &>/dev/null || dpkg -l deb-get 2>/dev/null | grep -q "^ii"; then
+        if _confirm_action "是否卸载 deb-get 主程序? (y/N)" "N"; then
+            ensure_sudo_ready || return 1
+            local deb_get_pkg_left=false
+            if dpkg -l deb-get 2>/dev/null | grep -q "^ii"; then
+                $SUDO apt-get purge -y deb-get || true
+                if dpkg -l deb-get 2>/dev/null | grep -q "^ii"; then
+                    deb_get_pkg_left=true
+                fi
+            fi
+            if [[ "$deb_get_pkg_left" == true ]]; then
+                echo "⚠ deb-get 软件包仍存在，未删除二进制文件。"
+            else
+                $SUDO rm -f /usr/bin/deb-get /usr/local/bin/deb-get 2>/dev/null || true
+                echo "✔ deb-get 已卸载。"
+            fi
+        else
+            echo "⏭ 已取消卸载 deb-get。"
+        fi
+    else
+        echo "ℹ 未检测到 deb-get。"
+    fi
+}
+
+uninstall_mise() {
+    echo "=== 卸载 Mise ==="
+    _purge_apt_pkgs "mise"
+    if [[ -f /etc/apt/sources.list.d/mise.list || -f /etc/apt/keyrings/mise-archive-keyring.gpg ]]; then
+        if _confirm_action "是否删除 Mise APT 源与 GPG 密钥? (y/N)" "N"; then
+            ensure_sudo_ready || return 1
+            $SUDO rm -f /etc/apt/sources.list.d/mise.list /etc/apt/keyrings/mise-archive-keyring.gpg
+            echo "✔ 已清理 Mise APT 源与密钥。"
+        fi
+    fi
+    if [[ -d "$HOME/.local/share/mise" || -d "$HOME/.config/mise" || -d "$HOME/.cache/mise" ]]; then
+        if _confirm_action "是否同时清理 ~/.local/share/mise、~/.config/mise 与 ~/.cache/mise (含已安装的 Node/pnpm)? (y/N)" "N"; then
+            rm -rf "$HOME/.local/share/mise" "$HOME/.config/mise" "$HOME/.cache/mise"
+            echo "✔ 已清理 Mise 本地数据与缓存。"
+        fi
+    fi
+
+    local mise_local="$HOME/.local/bin/mise"
+    if [[ -f "$mise_local" ]]; then
+        if _confirm_action "是否删除官方脚本安装的 $mise_local? (y/N)" "N"; then
+            rm -f "$mise_local"
+            echo "✔ 已删除 $mise_local"
+        fi
+    else
+        local mise_bin=""
+        mise_bin=$(command -v mise 2>/dev/null || true)
+        if [[ -n "$mise_bin" ]]; then
+            echo "ℹ 检测到 mise 位于 $mise_bin，未自动删除（可能由系统包管理器或其他方式安装）。"
+        fi
+    fi
+
+    if grep -q 'mise activate' "$HOME/.bashrc" 2>/dev/null || grep -q 'mise activate' "$HOME/.config/fish/config.fish" 2>/dev/null; then
+        echo "ℹ .bashrc / config.fish 中仍保留 mise activate 配置；由于有 command -v mise 保护，不会报错，可按需手动删除。"
+    fi
+}
+
+menu_uninstall_package_extensions() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 卸载 / 还原包管理与运行时扩展 ==="
+        echo "   1) 移除 APT i386 架构修复 Hook"
+        echo "   2) 卸载 deb-get 与 eallion 源"
+        echo "   3) 卸载 Mise 与清理 APT 源/本地运行时"
+        echo "   0) 返回"
+        printf "请输入序号 (0-3): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) uninstall_apt_modernize; _menu_pause ;;
+            2) uninstall_deb_get; _menu_pause ;;
+            3) uninstall_mise; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
 menu_package_extensions() {
     while true; do
         echo "------------------------------"
@@ -4920,8 +5216,9 @@ menu_package_extensions() {
         echo "   2) 安装与配置 deb-get (含 eallion 软件源选项)"
         echo "   3) 安装与配置 Mise (及可选 Node.js / pnpm)"
         echo "   4) 一键顺序执行以上全部"
+        echo "   5) 卸载 / 还原以上扩展"
         echo "   0) 返回主菜单"
-        printf "请输入序号 (0-4): "
+        printf "请输入序号 (0-5): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
@@ -4929,6 +5226,153 @@ menu_package_extensions() {
             2) run_deb_get false; _menu_pause ;;
             3) run_mise false; _menu_pause ;;
             4) run_apt_modernize true; run_deb_get false; run_mise false; _menu_pause ;;
+            5) menu_uninstall_package_extensions ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+uninstall_bash_configs() {
+    echo "=== 删除 Bash 配置文件 ==="
+    local selected
+    selected=$(select_tools "选择要删除的 Bash 配置文件 (空格多选)" "~/.bashrc" "~/.aliases" "~/.login_info.sh" "SKIP")
+    [[ "$selected" == *"SKIP"* || -z "$selected" ]] && { echo "⏭ 已取消。"; return 0; }
+
+    local item real_p
+    local targets=()
+    for item in $selected; do
+        case "$item" in
+            "~/.bashrc") real_p="$HOME/.bashrc" ;;
+            "~/.aliases") real_p="$HOME/.aliases" ;;
+            "~/.login_info.sh") real_p="$HOME/.login_info.sh" ;;
+            *) continue ;;
+        esac
+        [[ -f "$real_p" ]] && targets+=("$item")
+    done
+
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        echo "ℹ 选中的配置文件不存在。"
+        return 0
+    fi
+
+    echo "将删除以下配置文件："
+    for item in "${targets[@]}"; do echo "   • $item"; done
+    if ! _confirm_action "确定删除以上文件吗? (y/N)" "N"; then
+        echo "⏭ 已取消。"
+        return 0
+    fi
+
+    echo "▶ 正在备份当前配置..."
+    run_backup false
+
+    for item in "${targets[@]}"; do
+        case "$item" in
+            "~/.bashrc")
+                rm -f "$HOME/.bashrc"
+                echo "✔ 已删除 ~/.bashrc"
+                if [[ -f /etc/skel/.bashrc ]] && _confirm_action "是否从 /etc/skel/.bashrc 恢复系统默认 ~/.bashrc? (Y/n)" "Y"; then
+                    cp -f /etc/skel/.bashrc "$HOME/.bashrc"
+                    echo "✔ 已恢复系统默认 ~/.bashrc"
+                fi
+                ;;
+            "~/.aliases")
+                rm -f "$HOME/.aliases"
+                echo "✔ 已删除 ~/.aliases"
+                ;;
+            "~/.login_info.sh")
+                rm -f "$HOME/.login_info.sh"
+                echo "✔ 已删除 ~/.login_info.sh"
+                ;;
+        esac
+    done
+}
+
+uninstall_omb() {
+    echo "=== 卸载 Oh My Bash ==="
+    if [[ ! -d "$HOME/.oh-my-bash" ]]; then
+        echo "ℹ 未检测到 ~/.oh-my-bash。"
+        return 0
+    fi
+    if _confirm_action "确定删除 ~/.oh-my-bash 吗? (y/N)" "N"; then
+        rm -rf "$HOME/.oh-my-bash"
+        echo "✔ 已删除 ~/.oh-my-bash"
+    else
+        echo "⏭ 已取消。"
+    fi
+}
+
+uninstall_fish_configs() {
+    echo "=== 删除 Fish 配置文件 ==="
+    local selected
+    selected=$(select_tools "选择要删除的 Fish 配置文件 (空格多选)" "~/.config/fish/config.fish" "~/.config/fish/functions/aliases.fish" "~/.config/fish/fish_plugins" "~/.login_info.sh" "SKIP")
+    [[ "$selected" == *"SKIP"* || -z "$selected" ]] && { echo "⏭ 已取消。"; return 0; }
+
+    local item real_p
+    local targets=()
+    for item in $selected; do
+        real_p="${item/#\~/$HOME}"
+        [[ -f "$real_p" ]] && targets+=("$item")
+    done
+
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        echo "ℹ 选中的配置文件不存在。"
+        return 0
+    fi
+
+    echo "将删除以下配置文件："
+    for item in "${targets[@]}"; do echo "   • $item"; done
+    if ! _confirm_action "确定删除以上文件吗? (y/N)" "N"; then
+        echo "⏭ 已取消。"
+        return 0
+    fi
+
+    echo "▶ 正在备份当前配置..."
+    run_backup false
+
+    for item in "${targets[@]}"; do
+        real_p="${item/#\~/$HOME}"
+        rm -f "$real_p"
+        echo "✔ 已删除 $item"
+    done
+}
+
+uninstall_fisher() {
+    echo "=== 卸载 Fisher 与 Fish 插件 ==="
+    if ! command -v fish &>/dev/null; then
+        echo "ℹ 未安装 fish，无法运行 fisher remove；仅清理残留 fisher.fish。"
+        echo "  如需彻底移除插件文件，请重新安装 fish 后执行: fisher remove"
+        rm -f "$HOME/.config/fish/functions/fisher.fish" 2>/dev/null || true
+        return 0
+    fi
+    if _confirm_action "确定移除 Fisher 管理的所有 Fish 插件及 Fisher 本身吗? (y/N)" "N"; then
+        fish -c 'if type -q fisher; fisher list | fisher remove; end' < /dev/null 2>/dev/null || true
+        rm -f "$HOME/.config/fish/functions/fisher.fish" 2>/dev/null || true
+        echo "✔ Fisher 与相关插件已卸载。"
+    else
+        echo "⏭ 已取消。"
+    fi
+}
+
+menu_uninstall_shell_and_aliases() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 卸载 / 删除 / 还原 Shell 配置与插件 ==="
+        echo "   1) 从最新备份还原 Shell 配置文件"
+        echo "   2) 删除 Bash 配置文件 (.bashrc / .aliases / .login_info.sh)"
+        echo "   3) 卸载 Oh My Bash (~/.oh-my-bash)"
+        echo "   4) 删除 Fish 配置文件 (config.fish / aliases.fish / fish_plugins)"
+        echo "   5) 卸载 Fisher 与 Fish 插件"
+        echo "   0) 返回"
+        printf "请输入序号 (0-5): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) run_rollback || true; _menu_pause ;;
+            2) uninstall_bash_configs; _menu_pause ;;
+            3) uninstall_omb; _menu_pause ;;
+            4) uninstall_fish_configs; _menu_pause ;;
+            5) uninstall_fisher; _menu_pause ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -4946,13 +5390,14 @@ menu_shell_and_aliases() {
         echo "   5) 安装 Fish 配置文件 (config.fish, aliases.fish, fish_plugins, .login_info.sh)"
         echo "   6) 安装 Oh My Bash 与 Starship 插件"
         echo "   7) 安装 Fisher 与 Fish 插件"
+        echo "   8) 卸载 / 删除 / 还原 Shell 配置与插件"
         echo "   0) 返回主菜单"
-        printf "请输入序号 (0-7): "
+        printf "请输入序号 (0-8): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
-            1) run_bash_aliases; _menu_pause ;;
-            2) run_fish_aliases; _menu_pause ;;
+            1) run_bash_aliases || true; _menu_pause ;;
+            2) run_fish_aliases || true; _menu_pause ;;
             3)
                 if [[ "$INSTALL_SHELL" == "fish" ]]; then
                     ensure_fish_installed false && { run_fish_config; install_fisher_plugins; }
@@ -4966,6 +5411,239 @@ menu_shell_and_aliases() {
             5) ensure_fish_installed false && run_fish_config; _menu_pause ;;
             6) run_omb false; _menu_pause ;;
             7) ensure_fish_installed false && install_fisher_plugins; _menu_pause ;;
+            8) menu_uninstall_shell_and_aliases ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+uninstall_starship() {
+    echo "=== 卸载 Starship ==="
+    if [[ -e /usr/local/bin/starship || -L /usr/local/bin/starship ]]; then
+        if _confirm_action "是否删除 /usr/local/bin/starship 主程序? (y/N)" "N"; then
+            ensure_sudo_ready || return 1
+            if $SUDO rm -f /usr/local/bin/starship; then
+                echo "✔ 已删除 /usr/local/bin/starship"
+            else
+                echo "❌ 删除 /usr/local/bin/starship 失败。"
+            fi
+        fi
+    elif command -v starship &>/dev/null; then
+        echo "ℹ 检测到 Starship 位于 $(command -v starship)，不在本脚本管理的 /usr/local/bin，请手动处理。"
+    fi
+    if [[ -f "$HOME/.config/starship.toml" || -f "$HOME/.config/starship-plain.toml" ]]; then
+        if _confirm_action "是否删除 ~/.config/starship.toml 与 ~/.config/starship-plain.toml? (y/N)" "N"; then
+            rm -f "$HOME/.config/starship.toml" "$HOME/.config/starship-plain.toml"
+            echo "✔ 已删除 Starship 主题配置文件。"
+        fi
+    fi
+}
+
+uninstall_fonts() {
+    echo "=== 删除已安装的编程字体 ==="
+    local font_dirs=()
+    [[ -d "$HOME/.local/share/fonts" ]] && font_dirs+=("$HOME/.local/share/fonts")
+    [[ -d "$HOME/.fonts" ]] && font_dirs+=("$HOME/.fonts")
+    if [[ ${#font_dirs[@]} -eq 0 ]]; then
+        echo "ℹ 未发现用户字体目录。"
+        return 0
+    fi
+    echo "   1) JetBrainsMapleMono*"
+    echo "   2) JetBrainsMono*"
+    echo "   3) OpenMono*"
+    echo "   4) MapleMono*"
+    echo "   5) FiraCode*"
+    echo "   6) Cascadia* / Caskaydia*"
+    echo "   7) Hack*"
+    echo "   8) 清理以上全部编程字体"
+    echo "   0) 返回"
+    printf "请输入要删除的字体序号 (支持空格/逗号多选，0 返回): "
+    local fin=""
+    if read fin < /dev/tty 2>/dev/null; then :; else fin="0"; echo ""; fi
+    fin=$(echo "${fin:-0}" | tr ',' ' ')
+    local patterns=()
+    local tok
+    for tok in $fin; do
+        case "$tok" in
+            0) return 0 ;;
+            1) patterns+=("JetBrainsMapleMono*") ;;
+            2) patterns+=("JetBrainsMono*") ;;
+            3) patterns+=("OpenMono*") ;;
+            4) patterns+=("MapleMono*") ;;
+            5) patterns+=("FiraCode*" "Fira_Code*") ;;
+            6) patterns+=("Cascadia*" "Caskaydia*") ;;
+            7) patterns+=("Hack*") ;;
+            8) patterns=("JetBrainsMapleMono*" "JetBrainsMono*" "OpenMono*" "MapleMono*" "FiraCode*" "Fira_Code*" "Cascadia*" "Caskaydia*" "Hack*"); break ;;
+        esac
+    done
+    [[ ${#patterns[@]} -eq 0 ]] && return 0
+
+    local matched_files=()
+    local fd pat
+    for fd in "${font_dirs[@]}"; do
+        for pat in "${patterns[@]}"; do
+            while IFS= read -r -d '' f; do
+                matched_files+=("$f")
+            done < <(find "$fd" -maxdepth 2 -type f -iname "$pat" -print0 2>/dev/null)
+        done
+    done
+    if [[ ${#matched_files[@]} -eq 0 ]]; then
+        echo "ℹ 未匹配到对应字体文件。"
+        return 0
+    fi
+    echo "匹配到 ${#matched_files[@]} 个字体文件。"
+    if _confirm_action "确定删除这些字体文件并刷新字体缓存吗? (y/N)" "N"; then
+        for f in "${matched_files[@]}"; do rm -f "$f"; done
+        command -v fc-cache &>/dev/null && fc-cache -f 2>/dev/null || true
+        echo "✔ 字体文件已清理并刷新缓存。"
+    fi
+}
+
+uninstall_ghostty_config() {
+    echo "=== 删除 Ghostty 配置文件 ==="
+    if [[ ! -f "$HOME/.config/ghostty/config.ghostty" && ! -f "$HOME/.config/ghostty/auto/theme.ghostty" ]]; then
+        echo "ℹ 未检测到 Ghostty 配置文件。"
+        return 0
+    fi
+    if _confirm_action "确定删除 ~/.config/ghostty/config.ghostty 与 auto/theme.ghostty 吗? (y/N)" "N"; then
+        rm -f "$HOME/.config/ghostty/config.ghostty" "$HOME/.config/ghostty/auto/theme.ghostty"
+        rmdir "$HOME/.config/ghostty/auto" 2>/dev/null || true
+        rmdir "$HOME/.config/ghostty" 2>/dev/null || true
+        echo "✔ Ghostty 配置文件已删除。"
+    fi
+}
+
+uninstall_git_config() {
+    echo "=== 删除或还原 Git 配置 (.gitconfig) ==="
+
+    local backup_dir="$HOME/.config/dotfiles"
+    local latest_cfg=""
+    if [[ -d "$backup_dir" ]]; then
+        local bdir
+        while IFS= read -r bdir; do
+            if [[ -n "$bdir" && -f "$backup_dir/$bdir/.gitconfig" ]]; then
+                latest_cfg="$bdir"
+                break
+            fi
+        done < <(find "$backup_dir" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+    fi
+
+    if [[ ! -f "$HOME/.gitconfig" && -z "$latest_cfg" ]]; then
+        echo "ℹ 未检测到 ~/.gitconfig，也没有可用的 .gitconfig 备份。"
+        return 0
+    fi
+
+    echo "   1) 从最新包含 .gitconfig 的备份还原 ~/.gitconfig"
+    echo "   2) 删除 ~/.gitconfig"
+    echo "   0) 返回"
+    printf "请选择 (0-2): "
+    local gc="0"
+    if read gc < /dev/tty 2>/dev/null; then :; else gc="0"; echo ""; fi
+    case "$gc" in
+        1)
+            if [[ -z "$latest_cfg" ]]; then
+                echo "❌ 未找到包含 .gitconfig 的备份。"
+            elif _confirm_action "是否从备份 '$latest_cfg' 还原 ~/.gitconfig? (y/N)" "N"; then
+                cp -f "$backup_dir/$latest_cfg/.gitconfig" "$HOME/.gitconfig"
+                echo "✔ 已从备份 $latest_cfg 还原 ~/.gitconfig"
+            fi
+            ;;
+        2)
+            if [[ ! -f "$HOME/.gitconfig" ]]; then
+                echo "ℹ 未检测到 ~/.gitconfig，无需删除。"
+            elif _confirm_action "确定删除 ~/.gitconfig 吗? (y/N)" "N"; then
+                rm -f "$HOME/.gitconfig"
+                echo "✔ 已删除 ~/.gitconfig"
+            fi
+            ;;
+    esac
+}
+
+uninstall_rime_config() {
+    echo "=== 卸载与清理 Rime / Fcitx5-Rime / IBus-Rime ==="
+    if command -v im-config &>/dev/null; then
+        if _confirm_action "是否将 im-config 恢复为系统默认 (default)? (y/N)" "N"; then
+            im-config -n default 2>/dev/null || true
+            echo "✔ 已重置 im-config。"
+        fi
+    fi
+
+    local rime_dirs=()
+    [[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5/rime" ]] && rime_dirs+=("${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5/rime")
+    [[ -d "${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5/rime" ]] && rime_dirs+=("${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5/rime")
+    [[ -d "${XDG_CONFIG_HOME:-$HOME/.config}/ibus/rime" ]] && rime_dirs+=("${XDG_CONFIG_HOME:-$HOME/.config}/ibus/rime")
+
+    if [[ ${#rime_dirs[@]} -gt 0 ]]; then
+        echo "检测到以下 Rime 数据目录："
+        for rd in "${rime_dirs[@]}"; do echo "   • $rd"; done
+        if _confirm_action "是否删除以上 Rime 数据目录 (注意：含 custom_phrase 与用户词库)? (y/N)" "N"; then
+            for rd in "${rime_dirs[@]}"; do rm -rf "$rd"; done
+            echo "✔ 已删除 Rime 数据目录。"
+        fi
+    fi
+
+    # ~/.config/fcitx5 下还包含 Fcitx5 全局配置，不能整个删除；
+    # 只处理本脚本可能写入的 config / profile，并优先从 Rime 备份还原。
+    local fcitx5_cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5"
+    local fcitx5_cfg_files=()
+    local f
+    for f in config profile; do
+        [[ -f "$fcitx5_cfg_dir/$f" ]] && fcitx5_cfg_files+=("$f")
+    done
+
+    if [[ ${#fcitx5_cfg_files[@]} -gt 0 ]]; then
+        local rime_backup_dir=""
+        if [[ -d "$DOTFILES_STATE_DIR" ]]; then
+            local bdir
+            while IFS= read -r bdir; do
+                if [[ "$bdir" == rime_* ]] && { [[ -f "$DOTFILES_STATE_DIR/$bdir/.config/fcitx5/config" ]] || [[ -f "$DOTFILES_STATE_DIR/$bdir/.config/fcitx5/profile" ]]; }; then
+                    rime_backup_dir="$bdir"
+                    break
+                fi
+            done < <(find "$DOTFILES_STATE_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+        fi
+
+        if [[ -n "$rime_backup_dir" ]]; then
+            if _confirm_action "检测到 Fcitx5 配置备份，是否从 '$rime_backup_dir' 还原 config/profile? (Y/n)" "Y"; then
+                mkdir -p "$fcitx5_cfg_dir"
+                for f in "${fcitx5_cfg_files[@]}"; do
+                    local backup_file="$DOTFILES_STATE_DIR/$rime_backup_dir/.config/fcitx5/$f"
+                    [[ -f "$backup_file" ]] && cp -f "$backup_file" "$fcitx5_cfg_dir/$f"
+                done
+                echo "✔ 已从备份还原 Fcitx5 config/profile。"
+            fi
+        elif _confirm_action "是否删除本脚本写入的 Fcitx5 config/profile (不会删除整个 ~/.config/fcitx5 目录)? (y/N)" "N"; then
+            for f in "${fcitx5_cfg_files[@]}"; do rm -f "$fcitx5_cfg_dir/$f"; done
+            echo "✔ 已删除 Fcitx5 config/profile。"
+        fi
+    fi
+
+    if _confirm_action "是否同时通过 apt 卸载 fcitx5 / fcitx5-rime / ibus-rime / librime-bin / rime-data-* 软件包? (y/N)" "N"; then
+        _purge_apt_pkgs --yes "fcitx5-rime" "fcitx5-config-qt" "fcitx5" "gnome-shell-extension-kimpanel" \
+            "ibus-rime" "librime-bin" "rime-data-wubi" "rime-data-pinyin-simp" "rime-data-luna-pinyin" "rime-data-double-pinyin"
+    fi
+}
+
+menu_uninstall_desktop_and_git() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 卸载 / 删除 / 还原终端美化与个人配置 ==="
+        echo "   1) 卸载 Starship 与清理配置"
+        echo "   2) 删除已安装的编程字体"
+        echo "   3) 删除 Ghostty 配置文件"
+        echo "   4) 删除或还原 Git 配置 (.gitconfig)"
+        echo "   5) 卸载与清理 Rime / Fcitx5-Rime / IBus-Rime"
+        echo "   0) 返回"
+        printf "请输入序号 (0-5): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) uninstall_starship; _menu_pause ;;
+            2) uninstall_fonts; _menu_pause ;;
+            3) uninstall_ghostty_config; _menu_pause ;;
+            4) uninstall_git_config; _menu_pause ;;
+            5) uninstall_rime_config; _menu_pause ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -4982,8 +5660,9 @@ menu_desktop_and_git() {
         echo "   4) 安装与交互配置 Git (.gitconfig)"
         echo "   5) 安装与配置 Rime 输入法 (Fcitx5-Rime / IBus-Rime，含五笔/五笔拼音)"
         echo "   6) 一键顺序执行以上全部"
+        echo "   7) 卸载 / 删除 / 还原以上配置或组件"
         echo "   0) 返回主菜单"
-        printf "请输入序号 (0-6): "
+        printf "请输入序号 (0-7): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
@@ -4993,6 +5672,214 @@ menu_desktop_and_git() {
             4) run_git_config false; _menu_pause ;;
             5) run_rime_config false; _menu_pause ;;
             6) run_starship false; run_fonts false; run_ghostty_config false; run_git_config false; run_rime_config true; _menu_pause ;;
+            7) menu_uninstall_desktop_and_git ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+restore_docker_daemon() {
+    echo "=== 还原 / 删除 /etc/docker/daemon.json ==="
+    ensure_sudo_ready || return 1
+    if [[ -f /etc/docker/daemon.json.bak ]]; then
+        if _confirm_action "检测到 /etc/docker/daemon.json.bak，是否还原? (Y/n)" "Y"; then
+            $SUDO mv -f /etc/docker/daemon.json.bak /etc/docker/daemon.json
+            DOCKER_NEEDS_RESTART=true
+            echo "✔ 已从备份还原 /etc/docker/daemon.json。"
+            return 0
+        fi
+    fi
+    if [[ -f /etc/docker/daemon.json ]]; then
+        if _confirm_action "是否删除 /etc/docker/daemon.json? (y/N)" "N"; then
+            $SUDO rm -f /etc/docker/daemon.json
+            DOCKER_NEEDS_RESTART=true
+            echo "✔ 已删除 /etc/docker/daemon.json。"
+        fi
+    else
+        echo "ℹ 未检测到 /etc/docker/daemon.json。"
+    fi
+}
+
+uninstall_docker() {
+    echo "=== 卸载 Docker 引擎与移除配置 ==="
+    ensure_sudo_ready || return 1
+    init_user_context
+
+    if _confirm_action "确定停止 Docker 服务并卸载 docker-ce / docker.io 等软件包吗? (y/N)" "N"; then
+        $SUDO systemctl disable --now docker.service docker.socket containerd.service 2>/dev/null || true
+        _purge_apt_pkgs --yes "docker-ce" "docker-ce-cli" "containerd.io" "docker-buildx-plugin" "docker-compose-plugin" "docker.io"
+    fi
+
+    if [[ -f /etc/apt/sources.list.d/docker.list || -f /etc/apt/sources.list.d/docker.sources || -f /etc/apt/keyrings/docker.gpg ]]; then
+        if _confirm_action "是否清理 Docker APT 源与 GPG 密钥? (y/N)" "N"; then
+            $SUDO rm -f /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.gpg
+            echo "✔ 已清理 Docker APT 源与密钥。"
+        fi
+    fi
+
+    if [[ "$TARGET_USER" != "root" ]] && id -nG "$TARGET_USER" 2>/dev/null | grep -qw "docker"; then
+        if _confirm_action "是否将用户 $TARGET_USER 从 docker 组移除? (y/N)" "N"; then
+            $SUDO gpasswd -d "$TARGET_USER" docker 2>/dev/null || true
+            echo "✔ 已从 docker 组移除 $TARGET_USER。"
+        fi
+    fi
+
+    if [[ -d /var/lib/docker || -d /var/lib/containerd ]]; then
+        if _confirm_action "警告: 是否删除 /var/lib/docker 与 /var/lib/containerd (将永久清除所有镜像、容器与数据卷)? (y/N)" "N"; then
+            # 即使用户刚拒绝了卸载软件包，也必须先停止服务，避免运行中的 daemon 重建数据目录
+            $SUDO systemctl stop docker.service docker.socket containerd.service 2>/dev/null || true
+            $SUDO rm -rf /var/lib/docker /var/lib/containerd
+            echo "✔ 已清理 Docker 数据目录。"
+        fi
+    fi
+}
+
+menu_docker() {
+    while true; do
+        echo "------------------------------"
+        echo "=== Docker 安装、配置与卸载 ==="
+        echo "   1) 安装与配置 Docker (含 daemon.json)"
+        echo "   2) 仅修改 /etc/docker/daemon.json"
+        echo "   3) 还原或删除 /etc/docker/daemon.json"
+        echo "   4) 卸载 Docker 引擎与清理源/用户组"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-4): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) run_docker false; _menu_pause ;;
+            2) configure_docker_daemon; _menu_pause ;;
+            3) restore_docker_daemon; _menu_pause ;;
+            4) uninstall_docker; _menu_pause ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+uninstall_ssh_config() {
+    echo "=== 还原 SSH 自定义配置 ==="
+    ensure_sudo_ready || return 1
+    local changed=false
+
+    if [[ -f /etc/ssh/sshd_config.d/99-custom.conf || -f /etc/systemd/system/ssh.socket.d/listen.conf ]]; then
+        if _confirm_action "确定移除本脚本生成的 99-custom.conf 与 ssh.socket listen.conf 吗? 注意：PermitRootLogin/PasswordAuthentication 将恢复为系统默认值 (y/N)" "N"; then
+            $SUDO rm -f /etc/ssh/sshd_config.d/99-custom.conf /etc/systemd/system/ssh.socket.d/listen.conf
+            $SUDO rmdir /etc/systemd/system/ssh.socket.d 2>/dev/null || true
+            changed=true
+            echo "✔ 已移除本脚本生成的 SSH drop-in 配置（重启 ssh 服务后生效）。"
+            echo "⚠ 如果原先禁用了 root 或密码登录，请重启前重新确认 /etc/ssh/sshd_config 的登录策略。"
+        fi
+    else
+        echo "ℹ 未检测到本脚本生成的 SSH drop-in 配置。"
+    fi
+
+    local latest_backup=""
+    latest_backup=$(ls -1t /etc/ssh/sshd_config.bak.* 2>/dev/null | head -n1 || true)
+    if [[ -n "$latest_backup" ]]; then
+        echo "ℹ 检测到传统模式备份: $latest_backup"
+        if _confirm_action "是否用该备份覆盖 /etc/ssh/sshd_config? (y/N)" "N"; then
+            local pre_restore="/etc/ssh/sshd_config.pre-uninstall.$(date +%Y%m%d_%H%M%S)"
+            $SUDO cp -f /etc/ssh/sshd_config "$pre_restore" 2>/dev/null || true
+            if $SUDO cp -f "$latest_backup" /etc/ssh/sshd_config; then
+                changed=true
+                echo "✔ 已从 $latest_backup 恢复 /etc/ssh/sshd_config。"
+            else
+                echo "❌ 恢复 /etc/ssh/sshd_config 失败。"
+            fi
+        fi
+    fi
+
+    if [[ "$changed" == true ]]; then
+        SSH_NEEDS_RESTART=true
+        local effective_port=""
+        if systemctl is-active --quiet ssh.socket 2>/dev/null || systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
+            effective_port="22"
+        else
+            effective_port=$(detect_existing_ssh_port)
+        fi
+        SSH_RESTART_PORT="${effective_port:-22}"
+        echo "ℹ 预计生效的 SSH 端口: ${SSH_RESTART_PORT}（重启 ssh 服务后生效）。"
+    fi
+}
+
+uninstall_ufw() {
+    echo "=== 禁用并卸载 UFW 防火墙 ==="
+    ensure_sudo_ready || return 1
+    if command -v ufw &>/dev/null; then
+        if _confirm_action "确定禁用 UFW 并卸载 ufw 软件包吗? (y/N)" "N"; then
+            $SUDO ufw disable 2>/dev/null || true
+            _purge_apt_pkgs --yes "ufw"
+        else
+            echo "⏭ 已取消。"
+        fi
+    else
+        echo "ℹ 未检测到 ufw。"
+    fi
+    echo "ℹ 如曾安装 ufw-docker，请使用“卸载 ufw-docker 与移除规则”单独清理。"
+}
+
+uninstall_ufw_docker() {
+    echo "=== 卸载 ufw-docker ==="
+    ensure_sudo_ready || return 1
+    if [[ -e /usr/local/bin/ufw-docker ]]; then
+        if _confirm_action "确定删除 /usr/local/bin/ufw-docker 吗? (y/N)" "N"; then
+            $SUDO rm -f /usr/local/bin/ufw-docker
+            echo "✔ 已删除 /usr/local/bin/ufw-docker"
+        fi
+    fi
+    if [[ -f /etc/ufw/after.rules ]] && $SUDO grep -q "# ufw-docker" /etc/ufw/after.rules 2>/dev/null; then
+        if _confirm_action "是否从 /etc/ufw/after.rules 中移除 # ufw-docker 规则段? (y/N)" "N"; then
+            $SUDO cp /etc/ufw/after.rules /etc/ufw/after.rules.bak
+            local tmp_rules
+            tmp_rules=$(mktemp)
+            TEMP_FILES+=("$tmp_rules")
+            $SUDO awk '
+                /^# ufw-docker$/ { skip=1; next }
+                skip && /^COMMIT$/ { skip=0; next }
+                !skip { print }
+            ' /etc/ufw/after.rules > "$tmp_rules"
+            $SUDO cp "$tmp_rules" /etc/ufw/after.rules
+            UFW_NEEDS_RELOAD=true
+            echo "✔ 已移除 /etc/ufw/after.rules 中的 ufw-docker 规则（原文件备份为 after.rules.bak）。"
+        fi
+    fi
+}
+
+uninstall_fail2ban() {
+    echo "=== 停止并卸载 Fail2ban ==="
+    ensure_sudo_ready || return 1
+    if command -v fail2ban-client &>/dev/null || dpkg -l fail2ban 2>/dev/null | grep -q "^ii"; then
+        if _confirm_action "确定停用并卸载 Fail2ban (含删除 jail.local / fail2ban.local)? (y/N)" "N"; then
+            $SUDO systemctl disable --now fail2ban 2>/dev/null || true
+            $SUDO rm -f /etc/fail2ban/jail.local /etc/fail2ban/fail2ban.local
+            _purge_apt_pkgs --yes "fail2ban"
+        else
+            echo "⏭ 已取消。"
+        fi
+    else
+        echo "ℹ 未检测到 Fail2ban。"
+    fi
+}
+
+menu_uninstall_security() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 还原 / 卸载安全工具 ==="
+        echo "   1) 还原 SSH 自定义配置 (移除 drop-in，可选恢复 sshd_config 备份)"
+        echo "   2) 禁用并卸载 UFW 防火墙"
+        echo "   3) 卸载 ufw-docker 与移除规则"
+        echo "   4) 停止并卸载 Fail2ban"
+        echo "   0) 返回"
+        printf "请输入序号 (0-4): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) uninstall_ssh_config; _menu_pause ;;
+            2) uninstall_ufw; _menu_pause ;;
+            3) uninstall_ufw_docker; _menu_pause ;;
+            4) uninstall_fail2ban; _menu_pause ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -5008,8 +5895,9 @@ menu_security() {
         echo "   3) 仅安装与配置 UFW 防火墙"
         echo "   4) 仅安装与配置 ufw-docker 规则"
         echo "   5) 仅安装与配置 Fail2ban (SSH 防爆破)"
+        echo "   6) 还原 / 卸载安全工具"
         echo "   0) 返回主菜单"
-        printf "请输入序号 (0-5): "
+        printf "请输入序号 (0-6): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
@@ -5018,6 +5906,70 @@ menu_security() {
             3) run_ufw false; _menu_pause ;;
             4) run_ufw_docker false; _menu_pause ;;
             5) run_fail2ban false; _menu_pause ;;
+            6) menu_uninstall_security ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
+uninstall_user_sudo() {
+    echo "=== 撤销用户 sudo 免密规则 / 移除权限 ==="
+    ensure_sudo_ready || return 1
+    printf "请输入要处理的普通用户名: "
+    local target_u=""
+    if read target_u < /dev/tty 2>/dev/null; then :; else target_u=""; echo ""; fi
+    target_u=$(echo "$target_u" | tr -d '[:space:]')
+    if [[ -z "$target_u" || "$target_u" == "root" ]] || ! id "$target_u" &>/dev/null 2>&1; then
+        echo "❌ 用户 '$target_u' 不存在或不允许操作。"
+        return 1
+    fi
+    local safe_u="${target_u//./_}"
+    if [[ -f "/etc/sudoers.d/90-$safe_u" ]]; then
+        if _confirm_action "是否删除 /etc/sudoers.d/90-$safe_u (撤销免密)? (y/N)" "N"; then
+            if $SUDO rm -f "/etc/sudoers.d/90-$safe_u"; then
+                echo "✔ 已撤销 $target_u 的 sudo 免密规则。"
+            else
+                echo "❌ 撤销 $target_u 的 sudo 免密规则失败。"
+            fi
+        fi
+    fi
+    if id -nG "$target_u" 2>/dev/null | grep -qw "sudo"; then
+        if _confirm_action "是否将用户 $target_u 移出 sudo 组? (y/N)" "N"; then
+            if $SUDO gpasswd -d "$target_u" sudo 2>/dev/null; then
+                echo "✔ 已将 $target_u 移出 sudo 组。"
+            else
+                echo "❌ 将 $target_u 移出 sudo 组失败。"
+            fi
+        fi
+    fi
+    if [[ "$EUID" -eq 0 ]]; then
+        local calling_user="${SUDO_USER:-${CURRENT_USER:-$(whoami)}}"
+        if [[ -n "$calling_user" && "$target_u" == "$calling_user" ]]; then
+            echo "❌ 不允许删除当前调用用户 $target_u。"
+        elif _confirm_action "警告: 是否彻底删除用户 $target_u 及其家目录 (userdel -r)? (y/N)" "N"; then
+            if userdel -r "$target_u" 2>/dev/null || userdel "$target_u" 2>/dev/null; then
+                echo "✔ 已删除用户 $target_u。"
+            else
+                echo "❌ 删除用户 $target_u 失败（可能仍有进程在运行）。"
+            fi
+        fi
+    fi
+}
+
+menu_user_and_sudo() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 用户与 sudo 权限管理 ==="
+        echo "   1) 创建 / 切换用户与配置 sudo 权限"
+        echo "   2) 撤销用户 sudo 免密 / 移出 sudo 组 / 删除用户"
+        echo "   0) 返回主菜单"
+        printf "请输入序号 (0-2): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1) handle_root_and_sudo true true; _menu_pause ;;
+            2) uninstall_user_sudo; _menu_pause ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -5190,16 +6142,10 @@ run_dot_menu() {
             4) menu_package_extensions ;;
             5) menu_shell_and_aliases ;;
             6) menu_desktop_and_git ;;
-            7)
-                run_docker false
-                _menu_pause
-                ;;
+            7) menu_docker ;;
             8) menu_security ;;
             9) menu_backup ;;
-            10)
-                handle_root_and_sudo true true
-                _menu_pause
-                ;;
+            10) menu_user_and_sudo ;;
             11)
                 run_dot_update || true
                 if [[ "$DOT_SELF_REPLACED" == true && "${BASH_SOURCE[0]}" == "$DOT_BIN_PATH" ]]; then

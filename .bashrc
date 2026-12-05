@@ -147,13 +147,13 @@ if command -v starship &>/dev/null; then
   is_plain_env=false
   if [[ -n "$STARSHIP_PLAIN" && "$STARSHIP_PLAIN" != "0" ]]; then
     is_plain_env=true
-  elif [[ "$TERM" =~ ^(linux|dumb|vt100|vt102|vt220|ansi)$ ]]; then
+  elif [[ "$TERM" =~ ^(linux|dumb|vt100|vt102|vt220|ansi|console)$ ]]; then
     is_plain_env=true
-  elif [[ -n "$VNCDESKTOP" || -n "$VNC_PORT" || -n "$VNC_SOCKET" ]]; then
+  elif [[ -n "$VNCDESKTOP" || -n "$VNC_PORT" || -n "$VNC_SOCKET" || -n "$XRDP_SESSION" || -n "$XRDP_SOCKET_PATH" ]]; then
     is_plain_env=true
-  elif [[ -n "$DISPLAY" && -z "$SSH_CONNECTION" && -z "$SSH_CLIENT" && "$TERM" != "xterm-ghostty" ]]; then
+  elif [[ -n "$DISPLAY" && -z "$SSH_CONNECTION" && -z "$SSH_CLIENT" && "$TERM" != "xterm-ghostty" && "$TERM" != "xterm-kitty" && ! "$TERM_PROGRAM" =~ ^(ghostty|kitty|WezTerm|vscode|iTerm\.app)$ ]]; then
     is_plain_env=true
-  elif [[ -z "$SSH_CONNECTION" && -z "$SSH_CLIENT" && "$TERM" =~ xterm && -z "$COLORTERM" && "$TERM" != "xterm-ghostty" ]]; then
+  elif [[ -z "$SSH_CONNECTION" && -z "$SSH_CLIENT" && "$TERM" =~ xterm && -z "$COLORTERM" && "$TERM" != "xterm-ghostty" && "$TERM" != "xterm-kitty" && ! "$TERM_PROGRAM" =~ ^(ghostty|kitty|WezTerm|vscode|iTerm\.app)$ ]]; then
     is_plain_env=true
   fi
 
@@ -235,8 +235,9 @@ if command -v mise &>/dev/null; then
     eval "$(mise activate bash)"
 fi
 
-# 本地自定义配置（放置本机专属环境变量或第三方工具初始化，不受 dotfiles 更新覆盖）
-[ -f ~/.bashrc.local ] && source ~/.bashrc.local
-
+# 统一 locale（放在 .bashrc.local 之前，方便本机配置覆盖）
 export LANG="en_US.UTF-8"
 export LC_ALL="en_US.UTF-8"
+
+# 本地自定义配置（放置本机专属环境变量或第三方工具初始化，不受 dotfiles 更新覆盖）
+[ -f ~/.bashrc.local ] && source ~/.bashrc.local
