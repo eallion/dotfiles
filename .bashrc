@@ -235,5 +235,8 @@ if command -v mise &>/dev/null; then
     eval "$(mise activate bash)"
 fi
 
+# 本地自定义配置（放置本机专属环境变量或第三方工具初始化，不受 dotfiles 更新覆盖）
+[ -f ~/.bashrc.local ] && source ~/.bashrc.local
+
 export LANG="en_US.UTF-8"
 export LC_ALL="en_US.UTF-8"

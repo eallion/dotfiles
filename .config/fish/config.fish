@@ -1,7 +1,11 @@
 if status is-interactive
     set -gx LANG en_US.UTF-8
     set -gx LC_ALL en_US.UTF-8
-    set -gx EDITOR nvim
+    if type -q nvim
+        set -gx EDITOR nvim
+    else
+        set -gx EDITOR vim
+    end
     set -g fish_greeting ""
 
     fish_add_path -gP $HOME/.local/bin $HOME/bin /usr/local/bin /usr/local/go/bin /var/lib/flatpak/exports/bin
@@ -94,5 +98,10 @@ if status is-interactive
         if command -q sed; and command grep -q 'commandline --search-field >/dev/null' "$puffer_dot" 2>/dev/null; and not command grep -q '2>&1' "$puffer_dot" 2>/dev/null
             command sed -i 's/commandline --search-field >\/dev\/null/commandline --search-field >\/dev\/null 2>\&1/' "$puffer_dot" 2>/dev/null
         end
+    end
+
+    # 本地自定义配置（第三方脚本片段或本机专属设置，不受 dotfiles 更新覆盖；亦可使用 ~/.config/fish/conf.d/*.fish）
+    if test -f $HOME/.config/fish/config.local.fish
+        source $HOME/.config/fish/config.local.fish
     end
 end

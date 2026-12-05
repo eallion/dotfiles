@@ -2391,6 +2391,13 @@ run_omb() {
             fi
 
             if [[ "$omb_script_ok" == true ]]; then
+                local pre_omb_bashrc=""
+                if [[ -f "$HOME/.bashrc" ]]; then
+                    pre_omb_bashrc=$(mktemp)
+                    TEMP_FILES+=("$pre_omb_bashrc")
+                    cp -f "$HOME/.bashrc" "$pre_omb_bashrc"
+                fi
+
                 if [[ -d "$HOME/.oh-my-bash" ]]; then
                     mv "$HOME/.oh-my-bash" "$HOME/.oh-my-bash.bak.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
                 fi
@@ -2407,6 +2414,15 @@ run_omb() {
                             echo "▶ 尝试直连 GitHub 安装 Oh My Bash..."
                             OSH="$HOME/.oh-my-bash" OSH_REPOSITORY="$raw_omb_repo" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=15 "${omb_exec[@]}" || true
                         fi
+                    fi
+                fi
+
+                if [[ -n "$pre_omb_bashrc" && -s "$pre_omb_bashrc" ]]; then
+                    if grep -q 'oh-my-bash\.sh' "$pre_omb_bashrc" 2>/dev/null; then
+                        cp -f "$pre_omb_bashrc" "$HOME/.bashrc"
+                        echo "✔ 已自动恢复原 ~/.bashrc（保留 dotfiles 配置，未被 OMB 默认模板覆盖）"
+                    else
+                        echo "ℹ 原 ~/.bashrc 已被 Oh My Bash 备份（~/.bashrc.omb-backup-*）；若需使用本仓库配置，请在菜单执行「安装 Bash 配置文件」。"
                     fi
                 fi
             else

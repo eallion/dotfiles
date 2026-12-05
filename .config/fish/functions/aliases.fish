@@ -780,3 +780,12 @@ function starship-rainbow -d "恢复为默认 Starship 主题 (如 Gruvbox Rainb
     set -e STARSHIP_CONFIG
     echo "✔ 已恢复为 Starship 默认预设主题"
 end
+
+if type -q nvim
+    abbr --add vim nvim
+end
+
+# 加载本机额外别名（不受 dotfiles 更新覆盖）
+if test -f $HOME/.config/fish/functions/aliases.local.fish
+    source $HOME/.config/fish/functions/aliases.local.fish
+end

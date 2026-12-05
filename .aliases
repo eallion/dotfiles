@@ -489,3 +489,10 @@ starship-rainbow() {
     unset STARSHIP_CONFIG
     echo "✔ 已恢复为 Starship 默认预设主题"
 }
+
+if command -v nvim &>/dev/null; then
+    alias vim='nvim'
+fi
+
+# 加载本机额外别名（不受 dotfiles 更新覆盖）
+[ -f ~/.aliases.local ] && source ~/.aliases.local
