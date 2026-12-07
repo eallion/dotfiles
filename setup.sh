@@ -4084,6 +4084,194 @@ _is_valid_ssh_pubkey() {
 }
 
 ###
+# CIDR 校验（IPv4 / IPv6）
+###
+_is_valid_ipv4_cidr() {
+    local cidr="${1:-}"
+    [[ "$cidr" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(/([0-9]{1,2}))?$ ]] || return 1
+    local a=$((10#${BASH_REMATCH[1]}))
+    local b=$((10#${BASH_REMATCH[2]}))
+    local c=$((10#${BASH_REMATCH[3]}))
+    local d=$((10#${BASH_REMATCH[4]}))
+    local prefix=32
+    if [[ -n "${BASH_REMATCH[6]}" ]]; then
+        prefix=$((10#${BASH_REMATCH[6]}))
+    fi
+    (( a <= 255 && b <= 255 && c <= 255 && d <= 255 && prefix <= 32 ))
+}
+
+_is_valid_ipv6_cidr() {
+    local cidr="${1:-}"
+    local addr prefix
+    [[ "$cidr" == *:* ]] || return 1
+
+    if [[ "$cidr" == */* ]]; then
+        addr="${cidr%/*}"
+        prefix="${cidr##*/}"
+        [[ "$prefix" =~ ^[0-9]{1,3}$ ]] || return 1
+        (( 10#$prefix <= 128 )) || return 1
+    else
+        addr="$cidr"
+    fi
+
+    # 支持 IPv4-mapped IPv6（如 ::ffff:192.168.1.0），转换为两个占位 hextet 后统一校验
+    if [[ "$addr" == *.* ]]; then
+        local ipv4_tail="${addr##*:}"
+        _is_valid_ipv4_cidr "$ipv4_tail" || return 1
+        addr="${addr%:*}:0:0"
+    fi
+
+    [[ "$addr" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+    # 最多只能出现一次 "::" 压缩
+    if [[ "$addr" == *::*::* ]]; then
+        return 1
+    fi
+
+    local -a hextets=()
+    IFS=':' read -r -a hextets <<< "$addr"
+    local hextet count=0
+    for hextet in "${hextets[@]}"; do
+        [[ -z "$hextet" ]] && continue
+        [[ "$hextet" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+        count=$((count + 1))
+    done
+
+    if [[ "$addr" == *::* ]]; then
+        (( count <= 7 ))
+    else
+        (( count == 8 ))
+    fi
+}
+
+_is_valid_cidr() {
+    local cidr="${1:-}"
+    [[ -n "$cidr" ]] || return 1
+    if [[ "$cidr" == *:* ]]; then
+        _is_valid_ipv6_cidr "$cidr"
+    else
+        _is_valid_ipv4_cidr "$cidr"
+    fi
+}
+
+_ssh_allowlist_add() {
+    local cidr="${1:-}"
+    local existing
+    for existing in "${SSH_ALLOWED_CIDRS[@]}"; do
+        [[ "$existing" == "$cidr" ]] && return 0
+    done
+    SSH_ALLOWED_CIDRS+=("$cidr")
+}
+
+select_ssh_allowed_cidrs() {
+    SSH_ALLOWED_CIDRS=()
+    echo ""
+    echo "⚠ 默认仅允许 10.10.10.0/24；如你从公网或其它网段连接，请务必一并加入，否则重启 SSH 后将无法登录。"
+    echo "请选择允许访问 SSH 的来源网段（可多选，逗号分隔，默认 1）:"
+    echo "   1) 10.10.10.0/24   (默认，常用自建内网)"
+    echo "   2) 192.168.0.0/16  (常见家庭 / 办公局域网)"
+    echo "   3) 100.64.0.0/10   (Tailscale / CGNAT)"
+    echo "   4) 172.16.0.0/12   (Docker 默认网桥 / 阿里云 VPC)"
+    echo "   5) 10.0.0.0/8      (阿里云经典网络 / 大型内网)"
+    echo "   6) 自定义 CIDR（可输入多个）"
+    echo "   0) 不限制来源网段（保持系统默认）"
+    printf "请选择 (默认 1): "
+
+    local choice="1"
+    if read -r choice < /dev/tty 2>/dev/null; then :; else choice="1"; echo ""; fi
+    if [[ -z "$choice" ]]; then
+        choice="1"
+    fi
+
+    # 兼容中文逗号、分号与空格分隔
+    choice="${choice//，/,}"
+    choice="${choice//；/,}"
+    choice="${choice//;/,}"
+    choice="${choice//,/ }"
+
+    local token item custom
+    for token in $choice; do
+        case "$token" in
+            0)
+                SSH_ALLOWED_CIDRS=()
+                echo "ℹ 不限制 SSH 来源网段。"
+                return 0
+                ;;
+            1) _ssh_allowlist_add "10.10.10.0/24" ;;
+            2) _ssh_allowlist_add "192.168.0.0/16" ;;
+            3) _ssh_allowlist_add "100.64.0.0/10" ;;
+            4) _ssh_allowlist_add "172.16.0.0/12" ;;
+            5) _ssh_allowlist_add "10.0.0.0/8" ;;
+            6)
+                printf "请输入自定义 CIDR（多个用逗号或空格分隔）: "
+                custom=""
+                if read -r custom < /dev/tty 2>/dev/null; then :; else custom=""; echo ""; fi
+                custom="${custom//，/,}"
+                custom="${custom//,/ }"
+                for item in $custom; do
+                    if _is_valid_cidr "$item"; then
+                        _ssh_allowlist_add "$item"
+                    else
+                        echo "⚠ 忽略无效 CIDR: $item"
+                    fi
+                done
+                ;;
+            *)
+                echo "⚠ 忽略无效选项: $token"
+                ;;
+        esac
+    done
+
+    if [[ ${#SSH_ALLOWED_CIDRS[@]} -eq 0 ]]; then
+        echo "⚠ 未选择有效网段，使用默认 10.10.10.0/24。"
+        _ssh_allowlist_add "10.10.10.0/24"
+    fi
+
+    # 自动放行本机回环，避免 ssh localhost / 本地转发被误伤
+    _ssh_allowlist_add "127.0.0.1/32"
+    _ssh_allowlist_add "::1/128"
+
+    echo "✔ 允许访问 SSH 的来源网段: ${SSH_ALLOWED_CIDRS[*]}"
+    echo "ℹ 已自动放行本机回环 127.0.0.1/32 与 ::1/128。"
+    if [[ -n "${SSH_CONNECTION:-}" ]]; then
+        echo "ℹ 当前 SSH 来源 IP: ${SSH_CONNECTION%% *}（请确认它在上面的允许网段内）。"
+    fi
+}
+
+###
+# 写入/清理传统 sshd_config 中的来源网段限制块
+###
+_apply_sshd_allowlist() {
+    local cfg_file="$1"
+    local allow_block="${2:-}"
+    local begin_marker="# BEGIN dotfiles ssh allowlist"
+    local end_marker="# END dotfiles ssh allowlist"
+    local tmp_file
+
+    tmp_file=$(mktemp) || return 1
+    if ! $SUDO awk -v begin="$begin_marker" -v end="$end_marker" -v block="$allow_block" '
+        $0 == begin { skip = 1; next }
+        skip { if ($0 == end) skip = 0; next }
+        { print }
+        END {
+            if (block != "") {
+                print ""
+                print block
+            }
+        }
+    ' "$cfg_file" > "$tmp_file"; then
+        rm -f "$tmp_file"
+        return 1
+    fi
+
+    if ! $SUDO cp "$tmp_file" "$cfg_file"; then
+        rm -f "$tmp_file"
+        return 1
+    fi
+    rm -f "$tmp_file"
+    return 0
+}
+
+###
 # SSH 配置（仅适用于 VPS 环境）
 ###
 run_ssh() {
@@ -4138,6 +4326,9 @@ run_ssh() {
         local disable_password_auth="N"
         printf "是否禁止密码登录 (推荐使用密钥登录)? (y/N) "
         if read disable_password_auth < /dev/tty; then :; else disable_password_auth="N"; echo ""; fi
+
+        local SSH_ALLOWED_CIDRS=()
+        select_ssh_allowed_cidrs
 
         local ssh_key_content=""
         echo ""
@@ -4318,6 +4509,20 @@ PubkeyAuthentication yes
 EOF
             fi
 
+            if [[ ${#SSH_ALLOWED_CIDRS[@]} -gt 0 ]]; then
+                local allow_match="Match Address *"
+                local cidr
+                for cidr in "${SSH_ALLOWED_CIDRS[@]}"; do
+                    allow_match+=",!$cidr"
+                done
+                cat << EOF | $SUDO tee -a "$config_file" > /dev/null
+
+# 仅允许以下来源网段访问 SSH，其余来源一律拒绝
+$allow_match
+    DenyUsers *
+EOF
+            fi
+
             $SUDO chmod 644 "$config_file"
 
             if [ -f /etc/ssh/sshd_config ] && ! grep -q 'Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config; then
@@ -4340,6 +4545,23 @@ EOF
             if [[ "$disable_password_auth" =~ ^[Yy]$ ]]; then
                 $SUDO sed -i 's/^#*PasswordAuthentication .*/PasswordAuthentication no/' "$sshd_config"
                 $SUDO sed -i 's/^#*PubkeyAuthentication .*/PubkeyAuthentication yes/' "$sshd_config"
+            fi
+
+            local allow_block=""
+            if [[ ${#SSH_ALLOWED_CIDRS[@]} -gt 0 ]]; then
+                local allow_match="Match Address *"
+                local cidr
+                for cidr in "${SSH_ALLOWED_CIDRS[@]}"; do
+                    allow_match+=",!$cidr"
+                done
+                allow_block="# BEGIN dotfiles ssh allowlist
+# 仅允许以下来源网段访问 SSH，其余来源一律拒绝
+$allow_match
+    DenyUsers *
+# END dotfiles ssh allowlist"
+            fi
+            if ! _apply_sshd_allowlist "$sshd_config" "$allow_block"; then
+                echo "⚠ 写入 SSH 来源网段限制失败，请手动检查 $sshd_config。"
             fi
         fi
 
@@ -4369,6 +4591,11 @@ EOF
             echo "   • 密码登录: 已禁用 (仅密钥登录)"
         else
             echo "   • 密码登录: 已启用"
+        fi
+        if [[ ${#SSH_ALLOWED_CIDRS[@]} -gt 0 ]]; then
+            echo "   • 来源网段: ${SSH_ALLOWED_CIDRS[*]}"
+        else
+            echo "   • 来源网段: 不限制"
         fi
         echo ""
         echo "ℹ 提示: 脚本在配置过程中未重启 SSH 服务以保证当前会话安全。"
@@ -6338,6 +6565,17 @@ uninstall_ssh_config() {
                 echo "✔ 已从 $latest_backup 恢复 /etc/ssh/sshd_config。"
             else
                 echo "❌ 恢复 /etc/ssh/sshd_config 失败。"
+            fi
+        fi
+    fi
+
+    if [[ -f /etc/ssh/sshd_config ]] && $SUDO grep -q '# BEGIN dotfiles ssh allowlist' /etc/ssh/sshd_config 2>/dev/null; then
+        if _confirm_action "是否同时移除 /etc/ssh/sshd_config 中由本脚本添加的 SSH 来源网段限制? (Y/n)" "Y"; then
+            if _apply_sshd_allowlist /etc/ssh/sshd_config ""; then
+                changed=true
+                echo "✔ 已移除 SSH 来源网段限制。"
+            else
+                echo "❌ 移除 SSH 来源网段限制失败。"
             fi
         fi
     fi
