@@ -4061,6 +4061,29 @@ run_docker() {
 }
 
 ###
+# 校验 SSH 公钥（支持 OpenSSH 10+ 的 ML-DSA 等新算法）
+###
+_is_valid_ssh_pubkey() {
+    local key_line="${1:-}"
+    key_line="${key_line%$'\r'}"
+    [[ -n "$key_line" ]] || return 1
+
+    # 结构兜底：<类型> <base64> [注释]，SSH 公钥的 base64 均以 AAAA 开头
+    if [[ ! "$key_line" =~ ^[A-Za-z0-9][A-Za-z0-9@._+-]*[[:space:]]+AAAA[A-Za-z0-9+/]+=*([[:space:]]+.*)?$ ]]; then
+        return 1
+    fi
+
+    # 优先用 ssh-keygen 做权威校验，自动兼容 ssh-ed25519、ssh-mldsa44-ed25519、sk-* 等全部类型
+    if command -v ssh-keygen &>/dev/null; then
+        printf '%s\n' "$key_line" | ssh-keygen -l -f - &>/dev/null
+        return $?
+    fi
+
+    # 无 ssh-keygen 时回退到已知类型白名单
+    [[ "$key_line" =~ ^(ssh-(rsa|dss|ed25519|mldsa[0-9]+(-[a-z0-9]+)?)|ecdsa-sha2-|sk-|webauthn-sk-) ]]
+}
+
+###
 # SSH 配置（仅适用于 VPS 环境）
 ###
 run_ssh() {
@@ -4146,11 +4169,19 @@ run_ssh() {
                     local proxied_gh_keys_url
                     proxied_gh_keys_url=$(apply_gh_proxy "$gh_keys_url")
                     echo "▶ 正在获取 GitHub 公钥 ($proxied_gh_keys_url)..."
-                    local gh_keys valid_keys key_count
+                    local gh_keys valid_keys key_count raw_key
                     gh_keys=$(curl -fsSL --connect-timeout 5 -m 15 "$proxied_gh_keys_url" 2>/dev/null || curl -fsSL --connect-timeout 5 -m 15 "$gh_keys_url" 2>/dev/null || true)
-                    valid_keys=$(echo "$gh_keys" | grep -E '^(ssh-(rsa|ed25519)|ecdsa-|sk-)' || true)
-                    if [[ -n "$valid_keys" ]]; then
-                        key_count=$(echo "$valid_keys" | grep -c -E '^(ssh-(rsa|ed25519)|ecdsa-|sk-)')
+                    valid_keys=""
+                    key_count=0
+                    while IFS= read -r raw_key; do
+                        raw_key="${raw_key%$'\r'}"
+                        [[ -z "$raw_key" ]] && continue
+                        if _is_valid_ssh_pubkey "$raw_key"; then
+                            valid_keys+="${raw_key}"$'\n'
+                            key_count=$((key_count + 1))
+                        fi
+                    done <<< "$gh_keys"
+                    if [[ "$key_count" -gt 0 ]]; then
                         echo "✔ 成功从 GitHub 获取到 $key_count 个有效公钥。"
                         ssh_key_content="$valid_keys"
                     else
@@ -4187,12 +4218,13 @@ run_ssh() {
                 ;;
             3)
                 echo "▶ 方式三：手动粘贴公钥"
-                echo "提示: 公钥以 ssh-ed25519, ssh-rsa, ecdsa-* 等开头"
+                echo "提示: 支持 ssh-ed25519、ssh-rsa、ecdsa-*、sk-*、ssh-mldsa44-ed25519 等类型"
                 tput cnorm 2>/dev/null || true
                 printf "SSH 公钥: "
                 local ssh_key_input=""
                 read -r ssh_key_input < /dev/tty
-                if [[ -z "$ssh_key_input" ]] || ! [[ "$ssh_key_input" =~ ^(ssh-rsa|ssh-ed25519|ecdsa-|sk-) ]]; then
+                ssh_key_input="${ssh_key_input%$'\r'}"
+                if ! _is_valid_ssh_pubkey "$ssh_key_input"; then
                     echo "❌ 无效的 SSH 公钥格式，跳过公钥配置。"
                 else
                     ssh_key_content="$ssh_key_input"
