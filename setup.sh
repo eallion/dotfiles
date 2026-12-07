@@ -5311,25 +5311,307 @@ menu_uninstall_package_extensions() {
     done
 }
 
+_apt_sources_backup_and_apply() {
+    local mirror_name="$1"
+    local main_uri="$2"
+    local sec_uri="$3"
+    local distro_id="$4"
+    local codename="$5"
+    local include_src="$6"
+
+    local types_line="Types: deb"
+    [[ "$include_src" == true ]] && types_line="Types: deb deb-src"
+
+    local keyring="/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+    local suites_main="${codename} ${codename}-updates ${codename}-backports"
+    local suites_sec="${codename}-security"
+    local components="main restricted universe multiverse"
+    local target_sources="/etc/apt/sources.list.d/ubuntu.sources"
+
+    if [[ "$distro_id" == "debian" ]]; then
+        keyring="/usr/share/keyrings/debian-archive-keyring.gpg"
+        suites_main="${codename} ${codename}-updates ${codename}-backports"
+        suites_sec="${codename}-security"
+        components="main contrib non-free non-free-firmware"
+        target_sources="/etc/apt/sources.list.d/debian.sources"
+    fi
+
+    local ts
+    ts=$(date +%Y%m%d_%H%M%S)
+    local bak_dir="/etc/apt/dotfiles-sources-bak.$ts"
+    $SUDO mkdir -p "$bak_dir"
+    if [[ -f "$target_sources" ]]; then
+        $SUDO cp -f "$target_sources" "$bak_dir/$(basename "$target_sources")"
+    fi
+    if [[ -f /etc/apt/sources.list ]]; then
+        $SUDO cp -f /etc/apt/sources.list "$bak_dir/sources.list"
+    fi
+    echo "✔ 已备份原有 APT 源配置至: $bak_dir"
+
+    if [[ -f "$target_sources" || "$IS_MODERN_SYSTEM" == true ]]; then
+        if [[ -f /etc/apt/sources.list && -s /etc/apt/sources.list ]]; then
+            $SUDO tee /etc/apt/sources.list > /dev/null <<EOF
+# 已由 dot 切换至 DEB822 格式 ($target_sources)，原配置已备份至 $bak_dir/sources.list
+EOF
+        fi
+        $SUDO mkdir -p /etc/apt/sources.list.d
+        $SUDO tee "$target_sources" > /dev/null <<EOF
+# Managed by dot (${mirror_name})
+$types_line
+URIs: $main_uri
+Suites: $suites_main
+Components: $components
+Signed-By: $keyring
+
+$types_line
+URIs: $sec_uri
+Suites: $suites_sec
+Components: $components
+Signed-By: $keyring
+EOF
+        echo "✔ 已写入 DEB822 软件源: $target_sources ($mirror_name)"
+    else
+        $SUDO tee /etc/apt/sources.list > /dev/null <<EOF
+# Managed by dot (${mirror_name})
+deb $main_uri $codename $components
+deb $main_uri ${codename}-updates $components
+deb $main_uri ${codename}-backports $components
+deb $sec_uri ${codename}-security $components
+EOF
+        if [[ "$include_src" == true ]]; then
+            $SUDO tee -a /etc/apt/sources.list > /dev/null <<EOF
+deb-src $main_uri $codename $components
+deb-src $main_uri ${codename}-updates $components
+deb-src $main_uri ${codename}-backports $components
+deb-src $sec_uri ${codename}-security $components
+EOF
+        fi
+        echo "✔ 已写入 /etc/apt/sources.list ($mirror_name)"
+    fi
+
+    echo "▶ 正在执行 apt-get update 验证新软件源..."
+    if $SUDO apt-get update -y; then
+        APT_UPDATED=true
+        echo "✔ 软件源已切换为「${mirror_name}」并更新索引成功。"
+    else
+        echo "⚠ apt-get update 执行失败，可能由于系统版本代号或网络暂不可达。"
+        if _confirm_action "是否立即还原切换前的 APT 源备份 ($bak_dir)? (Y/n)" "Y"; then
+            [[ -f "$bak_dir/$(basename "$target_sources")" ]] && $SUDO cp -f "$bak_dir/$(basename "$target_sources")" "$target_sources"
+            [[ -f "$bak_dir/sources.list" ]] && $SUDO cp -f "$bak_dir/sources.list" /etc/apt/sources.list
+            $SUDO apt-get update -y || true
+            echo "✔ 已还原切换前的 APT 源。"
+        fi
+    fi
+}
+
+restore_apt_sources() {
+    echo "=== 还原 APT 软件源配置 ==="
+    ensure_sudo_ready || return 1
+    local latest_bak=""
+    latest_bak=$(ls -1dt /etc/apt/dotfiles-sources-bak.* 2>/dev/null | head -n1 || true)
+    if [[ -z "$latest_bak" ]]; then
+        echo "ℹ 未找到本脚本生成的 /etc/apt/dotfiles-sources-bak.* 备份。"
+        return 0
+    fi
+    echo "检测到最新备份: $latest_bak"
+    if _confirm_action "是否从该备份还原 APT 软件源配置并执行 apt-get update? (y/N)" "N"; then
+        [[ -f "$latest_bak/ubuntu.sources" ]] && $SUDO cp -f "$latest_bak/ubuntu.sources" /etc/apt/sources.list.d/ubuntu.sources
+        [[ -f "$latest_bak/debian.sources" ]] && $SUDO cp -f "$latest_bak/debian.sources" /etc/apt/sources.list.d/debian.sources
+        [[ -f "$latest_bak/sources.list" ]] && $SUDO cp -f "$latest_bak/sources.list" /etc/apt/sources.list
+        $SUDO apt-get update -y && APT_UPDATED=true || true
+        echo "✔ 已还原 APT 软件源配置。"
+    else
+        echo "⏭ 已取消还原。"
+    fi
+}
+
+menu_apt_sources() {
+    ensure_sudo_ready || return 1
+    local distro_id="${DISTRO_ID:-}"
+    if [[ -z "$distro_id" && -r /etc/os-release ]]; then
+        distro_id=$(. /etc/os-release && echo "${ID:-ubuntu}")
+    fi
+    [[ "$distro_id" != "debian" ]] && distro_id="ubuntu"
+
+    local codename=""
+    if [[ -r /etc/os-release ]]; then
+        codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+    fi
+    if [[ -z "$codename" ]] && command -v lsb_release &>/dev/null; then
+        codename=$(lsb_release -cs 2>/dev/null || true)
+    fi
+    if [[ -z "$codename" ]]; then
+        echo "❌ 无法识别系统代号 (VERSION_CODENAME)，无法自动生成 APT 源。"
+        return 1
+    fi
+
+    local arch="amd64"
+    command -v dpkg &>/dev/null && arch=$(dpkg --print-architecture 2>/dev/null || echo "amd64")
+    local ubuntu_path="ubuntu"
+    [[ "$arch" != "amd64" && "$arch" != "i386" ]] && ubuntu_path="ubuntu-ports"
+
+    while true; do
+        echo "------------------------------"
+        echo "=== 配置 APT 软件源 ($distro_id / $codename / $arch) ==="
+        echo "   1) 官方源 ($( [[ "$distro_id" == "ubuntu" ]] && echo "${ubuntu_path} 官方" || echo "deb.debian.org" ))"
+        echo "   2) 中国官方镜像源 ($( [[ "$distro_id" == "ubuntu" ]] && echo "cn.archive.ubuntu.com" || echo "ftp.cn.debian.org" ))"
+        echo "   3) 阿里云镜像源 (mirrors.aliyun.com)"
+        echo "   4) 清华大学镜像源 (mirrors.tuna.tsinghua.edu.cn)"
+        echo "   5) 腾讯云镜像源 (mirrors.cloud.tencent.com)"
+        echo "   6) 中科大镜像源 (mirrors.ustc.edu.cn，同步及时)"
+        echo "   7) 南京大学镜像源 (mirror.nju.edu.cn，同步及时)"
+        echo "   8) 从备份还原原 APT 源配置"
+        echo "   0) 返回"
+        printf "请输入序号 (0-8): "
+
+        local sc=""
+        if read sc < /dev/tty 2>/dev/null; then :; else sc="0"; echo ""; fi
+        [[ -z "$sc" ]] && sc="0"
+
+        local mirror_name="" main_uri="" sec_uri="" official_sec=""
+        if [[ "$distro_id" == "ubuntu" ]]; then
+            if [[ "$ubuntu_path" == "ubuntu" ]]; then
+                official_sec="http://security.ubuntu.com/ubuntu"
+            else
+                official_sec="http://ports.ubuntu.com/ubuntu-ports"
+            fi
+        else
+            official_sec="https://security.debian.org/debian-security"
+        fi
+
+        case "$sc" in
+            1)
+                mirror_name="官方源"
+                if [[ "$distro_id" == "ubuntu" ]]; then
+                    if [[ "$ubuntu_path" == "ubuntu" ]]; then
+                        main_uri="http://archive.ubuntu.com/ubuntu"
+                    else
+                        main_uri="http://ports.ubuntu.com/ubuntu-ports"
+                    fi
+                else
+                    main_uri="https://deb.debian.org/debian"
+                fi
+                sec_uri="$official_sec"
+                ;;
+            2)
+                mirror_name="中国官方源"
+                if [[ "$distro_id" == "ubuntu" ]]; then
+                    if [[ "$ubuntu_path" == "ubuntu" ]]; then
+                        main_uri="http://cn.archive.ubuntu.com/ubuntu"
+                    else
+                        echo "ℹ 提示: ARM/非 x86 架构的 ports 仓库无 cn.ports 镜像，将使用 ports.ubuntu.com。"
+                        main_uri="http://ports.ubuntu.com/ubuntu-ports"
+                    fi
+                else
+                    main_uri="https://ftp.cn.debian.org/debian"
+                fi
+                sec_uri="$official_sec"
+                ;;
+            3)
+                mirror_name="阿里云镜像源"
+                if [[ "$distro_id" == "ubuntu" ]]; then
+                    main_uri="https://mirrors.aliyun.com/${ubuntu_path}"
+                    sec_uri="$main_uri"
+                else
+                    main_uri="https://mirrors.aliyun.com/debian"
+                    sec_uri="https://mirrors.aliyun.com/debian-security"
+                fi
+                ;;
+            4)
+                mirror_name="清华大学镜像源"
+                if [[ "$distro_id" == "ubuntu" ]]; then
+                    main_uri="https://mirrors.tuna.tsinghua.edu.cn/${ubuntu_path}"
+                    sec_uri="$main_uri"
+                else
+                    main_uri="https://mirrors.tuna.tsinghua.edu.cn/debian"
+                    sec_uri="https://mirrors.tuna.tsinghua.edu.cn/debian-security"
+                fi
+                ;;
+            5)
+                mirror_name="腾讯云镜像源"
+                if [[ "$distro_id" == "ubuntu" ]]; then
+                    main_uri="https://mirrors.cloud.tencent.com/${ubuntu_path}"
+                    sec_uri="$main_uri"
+                else
+                    main_uri="https://mirrors.cloud.tencent.com/debian"
+                    sec_uri="https://mirrors.cloud.tencent.com/debian-security"
+                fi
+                ;;
+            6)
+                mirror_name="中科大镜像源"
+                if [[ "$distro_id" == "ubuntu" ]]; then
+                    main_uri="https://mirrors.ustc.edu.cn/${ubuntu_path}"
+                    sec_uri="$main_uri"
+                else
+                    main_uri="https://mirrors.ustc.edu.cn/debian"
+                    sec_uri="https://mirrors.ustc.edu.cn/debian-security"
+                fi
+                ;;
+            7)
+                mirror_name="南京大学镜像源"
+                if [[ "$distro_id" == "ubuntu" ]]; then
+                    main_uri="https://mirror.nju.edu.cn/${ubuntu_path}"
+                    sec_uri="$main_uri"
+                else
+                    main_uri="https://mirror.nju.edu.cn/debian"
+                    sec_uri="https://mirror.nju.edu.cn/debian-security"
+                fi
+                ;;
+            8)
+                restore_apt_sources
+                _menu_pause
+                continue
+                ;;
+            0|q|Q)
+                return 0
+                ;;
+            *)
+                echo "⚠ 无效选项。"
+                continue
+                ;;
+        esac
+
+        if [[ "$sec_uri" != "$official_sec" ]]; then
+            if ! _confirm_action "安全更新 (security) 是否也使用该镜像站 (输入 n 则安全更新直连官方源)? (Y/n)" "Y"; then
+                sec_uri="$official_sec"
+            fi
+        fi
+
+        local include_src=false
+        if _confirm_action "是否同时启用 deb-src 源码仓库? (y/N)" "N"; then
+            include_src=true
+        fi
+
+        if [[ "$main_uri" == https://* ]]; then
+            ensure_ca_certificates || true
+        fi
+
+        _apt_sources_backup_and_apply "$mirror_name" "$main_uri" "$sec_uri" "$distro_id" "$codename" "$include_src"
+        _menu_pause
+    done
+}
+
 menu_package_extensions() {
     while true; do
         echo "------------------------------"
         echo "=== 包管理与运行时扩展 ==="
-        echo "   1) 执行 APT 软件源 DEB822 (.sources) 转换与 i386 修复"
-        echo "   2) 安装与配置 deb-get (含 eallion 软件源选项)"
-        echo "   3) 安装与配置 Mise (及可选 Node.js / pnpm)"
-        echo "   4) 一键顺序执行以上全部"
-        echo "   5) 卸载 / 还原以上扩展"
+        echo "   1) 配置 APT 软件源镜像 (官方 / 中国 / 阿里 / 清华 / 腾讯 / 中科大 / 南大)"
+        echo "   2) 执行 APT 软件源 DEB822 (.sources) 转换与 i386 修复"
+        echo "   3) 安装与配置 deb-get (含 eallion 软件源选项)"
+        echo "   4) 安装与配置 Mise (及可选 Node.js / pnpm)"
+        echo "   5) 一键顺序执行 (DEB822 转换 / deb-get / Mise)"
+        echo "   6) 卸载 / 还原以上扩展"
         echo "   0) 返回主菜单"
-        printf "请输入序号 (0-5): "
+        printf "请输入序号 (0-6): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
-            1) run_apt_modernize true; _menu_pause ;;
-            2) run_deb_get false; _menu_pause ;;
-            3) run_mise false; _menu_pause ;;
-            4) run_apt_modernize true; run_deb_get false; run_mise false; _menu_pause ;;
-            5) menu_uninstall_package_extensions ;;
+            1) menu_apt_sources ;;
+            2) run_apt_modernize true; _menu_pause ;;
+            3) run_deb_get false; _menu_pause ;;
+            4) run_mise false; _menu_pause ;;
+            5) run_apt_modernize true; run_deb_get false; run_mise false; _menu_pause ;;
+            6) menu_uninstall_package_extensions ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -5457,17 +5739,120 @@ uninstall_fisher() {
     fi
 }
 
+_disable_bash_up_cmd() {
+    mkdir -p "$HOME"
+    if [[ -f "$HOME/.aliases" ]] && grep -q '^up()' "$HOME/.aliases" 2>/dev/null; then
+        local tmp_al
+        tmp_al=$(mktemp)
+        TEMP_FILES+=("$tmp_al")
+        awk '
+            /^up\(\) \{/ { skip=1; next }
+            skip && /^\}/ { skip=0; next }
+            !skip { print }
+        ' "$HOME/.aliases" > "$tmp_al"
+        cp -f "$tmp_al" "$HOME/.aliases"
+        echo "✔ 已从 ~/.aliases 中移除 up() 函数。"
+    fi
+    if ! grep -Fxq 'unset -f up 2>/dev/null' "$HOME/.bashrc.local" 2>/dev/null; then
+        printf '\n# 由 dot 禁用 up 命令\nunset -f up 2>/dev/null\n' >> "$HOME/.bashrc.local"
+    fi
+    echo "✔ 已在 ~/.bashrc.local 中持久屏蔽 Bash up 命令（执行 source ~/.bashrc 后生效）。"
+}
+
+_disable_fish_up_cmd() {
+    if [[ -f "$HOME/.config/fish/functions/up.fish" ]]; then
+        rm -f "$HOME/.config/fish/functions/up.fish"
+        echo "✔ 已删除 ~/.config/fish/functions/up.fish"
+    fi
+    local fish_aliases="$HOME/.config/fish/functions/aliases.fish"
+    if [[ -f "$fish_aliases" ]] && grep -q '^function up\b' "$fish_aliases" 2>/dev/null; then
+        local tmp_fa
+        tmp_fa=$(mktemp)
+        TEMP_FILES+=("$tmp_fa")
+        awk '
+            /^function up([[:space:]]|$)/ { skip=1; next }
+            skip && /^end$/ { skip=0; next }
+            !skip { print }
+        ' "$fish_aliases" > "$tmp_fa"
+        cp -f "$tmp_fa" "$fish_aliases"
+        echo "✔ 已从 ~/.config/fish/functions/aliases.fish 中移除 function up。"
+    fi
+    mkdir -p "$HOME/.config/fish/functions"
+    local fish_local_cfg="$HOME/.config/fish/config.local.fish"
+    if ! grep -Fxq 'functions -e up' "$fish_local_cfg" 2>/dev/null; then
+        printf '\n# 由 dot 禁用 up 命令\nfunctions -e up\n' >> "$fish_local_cfg"
+    fi
+    echo "✔ 已在 ~/.config/fish/config.local.fish 中持久屏蔽 Fish up 命令（新开 Fish 会话或执行 functions -e up 后生效）。"
+}
+
+_restore_up_cmd() {
+    local f
+    for f in "$HOME/.bashrc.local" "$HOME/.aliases.local" "$HOME/.config/fish/config.local.fish" "$HOME/.config/fish/functions/aliases.local.fish"; do
+        if [[ -f "$f" ]]; then
+            local tmp_f
+            tmp_f=$(mktemp)
+            TEMP_FILES+=("$tmp_f")
+            grep -vE '^# 由 dot 禁用 up 命令$|^unset -f up 2>/dev/null$|^functions -e up$' "$f" > "$tmp_f" || true
+            cp -f "$tmp_f" "$f"
+        fi
+    done
+    echo "✔ 已移除本地屏蔽规则；若曾从 aliases 中直接删掉 up 定义，可执行菜单中的「更新 Bash/Fish Aliases」恢复。"
+}
+
+menu_manage_up_command() {
+    while true; do
+        echo "------------------------------"
+        echo "=== 删除 / 屏蔽或恢复 up 命令 ==="
+        echo "   1) 仅删除/屏蔽 Bash 的 up 命令"
+        echo "   2) 仅删除/屏蔽 Fish 的 up 命令"
+        echo "   3) 同时删除/屏蔽 Bash 与 Fish 的 up 命令"
+        echo "   4) 恢复 up 命令（清除本地屏蔽规则）"
+        echo "   0) 返回"
+        printf "请输入序号 (0-4): "
+        local c=""
+        if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
+        case "$c" in
+            1)
+                if _confirm_action "确定删除并持久屏蔽 Bash 的 up 命令吗? (y/N)" "N"; then
+                    _disable_bash_up_cmd
+                fi
+                _menu_pause
+                ;;
+            2)
+                if _confirm_action "确定删除并持久屏蔽 Fish 的 up 命令吗? (y/N)" "N"; then
+                    _disable_fish_up_cmd
+                fi
+                _menu_pause
+                ;;
+            3)
+                if _confirm_action "确定同时删除并持久屏蔽 Bash 与 Fish 的 up 命令吗? (y/N)" "N"; then
+                    _disable_bash_up_cmd
+                    _disable_fish_up_cmd
+                fi
+                _menu_pause
+                ;;
+            4)
+                _restore_up_cmd
+                _menu_pause
+                ;;
+            0|q|Q|"") return 0 ;;
+            *) echo "⚠ 无效选项。" ;;
+        esac
+    done
+}
+
 menu_uninstall_shell_and_aliases() {
     while true; do
         echo "------------------------------"
-        echo "=== 卸载 / 删除 / 还原 Shell 配置与插件 ==="
+        echo "=== 卸载 / 删除 / 还原 Shell 配置、up 命令与插件 ==="
         echo "   1) 从最新备份还原 Shell 配置文件"
         echo "   2) 删除 Bash 配置文件 (.bashrc / .aliases / .login_info.sh)"
         echo "   3) 卸载 Oh My Bash (~/.oh-my-bash)"
         echo "   4) 删除 Fish 配置文件 (config.fish / aliases.fish / fish_plugins)"
         echo "   5) 卸载 Fisher 与 Fish 插件"
+        echo "   6) 删除 / 屏蔽或恢复 up 命令 (Bash / Fish)"
         echo "   0) 返回"
-        printf "请输入序号 (0-5): "
+        printf "请输入序号 (0-6): "
         local c=""
         if read c < /dev/tty 2>/dev/null; then :; else c="0"; echo ""; fi
         case "$c" in
@@ -5476,6 +5861,7 @@ menu_uninstall_shell_and_aliases() {
             3) uninstall_omb; _menu_pause ;;
             4) uninstall_fish_configs; _menu_pause ;;
             5) uninstall_fisher; _menu_pause ;;
+            6) menu_manage_up_command ;;
             0|q|Q|"") return 0 ;;
             *) echo "⚠ 无效选项。" ;;
         esac
@@ -5521,7 +5907,7 @@ menu_shell_and_aliases() {
         echo "   5) 安装 Fish 配置文件 (config.fish, aliases.fish, fish_plugins, .login_info.sh)"
         echo "   6) 安装 Oh My Bash 与 Starship 插件"
         echo "   7) 安装 Fisher 与 Fish 插件"
-        echo "   8) 卸载 / 删除 / 还原 Shell 配置与插件"
+        echo "   8) 卸载 / 删除 / 还原 Shell 配置、up 命令与插件"
         echo "   9) 设置默认登录 Shell (Bash / Fish)"
         echo "   0) 返回主菜单"
         printf "请输入序号 (0-9): "
@@ -6232,7 +6618,7 @@ run_dot_menu() {
         echo ""
         printf "  %s软件与环境安装%s\n" "$C_SECTION" "$C_RESET"
         _print_menu_item "3" "APT 软件包安装" "基础工具 / CLI 工具 / Fish" "$C_NUM"
-        _print_menu_item "4" "包管理与运行时扩展" "APT 源 DEB822 / deb-get / Mise" "$C_NUM"
+        _print_menu_item "4" "包管理与运行时扩展" "APT 换源 / DEB822 / deb-get / Mise" "$C_NUM"
         echo ""
         printf "  %sShell 与桌面美化%s\n" "$C_SECTION" "$C_RESET"
         _print_menu_item "5" "Shell 配置、Aliases 与插件" "更新 Aliases / 主配置 / 默认 Shell / OMB / Fisher" "$C_NUM"
