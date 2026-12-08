@@ -859,14 +859,21 @@ select_tools() {
     local i
     local all_idx=-1
     local skip_idx=-1
+    local explicit_default=0
     for ((i=0; i<${#options[@]}; i++)); do
         selected[i]=0
+        # 选项前缀 "*" 表示默认选中（返回结果中会自动去掉前缀）
+        if [[ "${options[i]}" == "*"* ]]; then
+            options[i]="${options[i]#\*}"
+            selected[i]=1
+            explicit_default=1
+        fi
         if [[ "${options[i]}" == "ALL"* ]]; then all_idx=$i; fi
         if [[ "${options[i]}" == "SKIP"* || "${options[i]}" == "Skip"* ]]; then skip_idx=$i; fi
     done
 
-    # 默认选中 ALL (如果存在)
-    if (( all_idx >= 0 )); then
+    # 默认选中 ALL (如果存在，且没有显式指定默认项)
+    if (( all_idx >= 0 )) && (( explicit_default == 0 )); then
         selected[all_idx]=1
     fi
 
@@ -4166,57 +4173,57 @@ select_ssh_allowed_cidrs() {
     SSH_ALLOWED_CIDRS=()
     echo ""
     echo "⚠ 默认仅允许 10.10.10.0/24；如你从公网或其它网段连接，请务必一并加入，否则重启 SSH 后将无法登录。"
-    echo "请选择允许访问 SSH 的来源网段（可多选，逗号分隔，默认 1）:"
-    echo "   1) 10.10.10.0/24   (默认，常用自建内网)"
-    echo "   2) 192.168.0.0/16  (常见家庭 / 办公局域网)"
-    echo "   3) 100.64.0.0/10   (Tailscale / CGNAT)"
-    echo "   4) 172.16.0.0/12   (Docker 默认网桥 / 阿里云 VPC)"
-    echo "   5) 10.0.0.0/8      (阿里云经典网络 / 大型内网)"
-    echo "   6) 自定义 CIDR（可输入多个）"
-    echo "   0) 不限制来源网段（保持系统默认）"
-    printf "请选择 (默认 1): "
+    echo "可选的来源网段:"
+    echo "   10.10.10.0/24   默认，常用自建内网"
+    echo "   192.168.0.0/16  常见家庭 / 办公局域网"
+    echo "   100.64.0.0/10   Tailscale / CGNAT"
+    echo "   172.16.0.0/12   Docker 默认网桥 / 阿里云 VPC"
+    echo "   10.0.0.0/8      阿里云经典网络 / 大型内网"
+    echo "   CUSTOM          自定义 CIDR"
+    echo "   SKIP            不限制来源网段"
+    echo ""
 
-    local choice="1"
-    if read -r choice < /dev/tty 2>/dev/null; then :; else choice="1"; echo ""; fi
-    if [[ -z "$choice" ]]; then
-        choice="1"
-    fi
+    local selected
+    selected=$(select_tools "选择 SSH 允许来源网段 (默认已选中 10.10.10.0/24，空格可多选)" \
+        "*10.10.10.0/24" \
+        "192.168.0.0/16" \
+        "100.64.0.0/10" \
+        "172.16.0.0/12" \
+        "10.0.0.0/8" \
+        "CUSTOM(自定义)" \
+        "SKIP (不限制来源网段)")
 
-    # 兼容中文逗号、分号与空格分隔
-    choice="${choice//，/,}"
-    choice="${choice//；/,}"
-    choice="${choice//;/,}"
-    choice="${choice//,/ }"
-
-    local token item custom
-    for token in $choice; do
-        case "$token" in
-            0)
+    local item custom
+    for item in $selected; do
+        case "$item" in
+            SKIP)
                 SSH_ALLOWED_CIDRS=()
                 echo "ℹ 不限制 SSH 来源网段。"
                 return 0
                 ;;
-            1) _ssh_allowlist_add "10.10.10.0/24" ;;
-            2) _ssh_allowlist_add "192.168.0.0/16" ;;
-            3) _ssh_allowlist_add "100.64.0.0/10" ;;
-            4) _ssh_allowlist_add "172.16.0.0/12" ;;
-            5) _ssh_allowlist_add "10.0.0.0/8" ;;
-            6)
+            CUSTOM*)
                 printf "请输入自定义 CIDR（多个用逗号或空格分隔）: "
                 custom=""
                 if read -r custom < /dev/tty 2>/dev/null; then :; else custom=""; echo ""; fi
                 custom="${custom//，/,}"
+                custom="${custom//；/,}"
+                custom="${custom//;/,}"
                 custom="${custom//,/ }"
-                for item in $custom; do
-                    if _is_valid_cidr "$item"; then
-                        _ssh_allowlist_add "$item"
+                local custom_item
+                for custom_item in $custom; do
+                    if _is_valid_cidr "$custom_item"; then
+                        _ssh_allowlist_add "$custom_item"
                     else
-                        echo "⚠ 忽略无效 CIDR: $item"
+                        echo "⚠ 忽略无效 CIDR: $custom_item"
                     fi
                 done
                 ;;
             *)
-                echo "⚠ 忽略无效选项: $token"
+                if _is_valid_cidr "$item"; then
+                    _ssh_allowlist_add "$item"
+                else
+                    echo "⚠ 忽略无效 CIDR: $item"
+                fi
                 ;;
         esac
     done
