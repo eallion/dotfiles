@@ -50,7 +50,8 @@ abbr --add gcb git checkout -b
 abbr --add gcf git config --list
 abbr --add gcl git clone --recurse-submodules
 abbr --add gcm git commit -m
-abbr --add gcms git commit -S -m
+abbr --add gcms git commit -s -S -m
+abbr --add gcsm git commit -s -S -m
 abbr --add gcmsg git commit -m
 abbr --add gco git checkout
 abbr --add gcp git cherry-pick

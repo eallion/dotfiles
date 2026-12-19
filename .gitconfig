@@ -50,7 +50,8 @@
     clone = clone --recursive
 
     cs = commit -s
-    csm = commit -s -m
+    csm = commit -s -S -m
+    cms = commit -s -S -m
 
     # Commit all changes.
     ca = !git add -A && git commit -av
