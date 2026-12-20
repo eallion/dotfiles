@@ -75,9 +75,11 @@ abbr --add glols git log --graph --oneline --decorate --stat
 abbr --add glp git log --graph --decorate --pretty
 abbr --add gm git merge
 abbr --add gma git merge --abort
-abbr --add gp git push
+abbr --add gp 'git push origin HEAD $(git tag --merged HEAD)'
 abbr --add gpd git push --dry-run
 abbr --add gpf git push --force-with-lease
+abbr --add gpo git push origin
+abbr --add gpt git push --tags
 abbr --add gpu git push upstream
 abbr --add gr git remote
 abbr --add gra git remote add
