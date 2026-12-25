@@ -1,4 +1,16 @@
 # Custom Utility Functions
+# 当前用户为 root 时跳过 sudo；带选项（如 sudo -u）仍交给真实 sudo
+sudo() {
+    if [ "$(id -u)" -eq 0 ] && [ "$#" -gt 0 ]; then
+        case "$1" in
+            -*) command sudo "$@" ;;
+            *) "$@" ;;
+        esac
+    else
+        command sudo "$@"
+    fi
+}
+
 mcd() {
   if [ $# -lt 1 ]; then
     echo "用法: mcd 目录名" >&2
@@ -72,7 +84,10 @@ alias al='sudo apt list'
 alias alr='sudo apt list | rg'
 alias c=clear
 alias cp="cp -iv"
+alias dbs='deb-get search'
+alias dgi='sudo deb-get install'
 alias di='sudo dpkg -i'
+alias dlr='deb-get list --installed | rg'
 alias dsh='npx @deepseek-ai/dsh web'
 alias fl='flatpak list'
 alias flr='flatpak list | rg'

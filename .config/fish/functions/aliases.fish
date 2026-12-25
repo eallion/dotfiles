@@ -1,5 +1,14 @@
 # Abbreviations
 
+# 当前用户为 root 时跳过 sudo；带选项（如 sudo -u）仍交给真实 sudo
+function sudo
+    if test (id -u) -eq 0; and test (count $argv) -gt 0; and not string match -q -- '-*' $argv[1]
+        $argv
+    else
+        command sudo $argv
+    end
+end
+
 # 数字目录跳转：Fish 使用原生 prevd，等价于 zsh 的 cd -N
 for i in (seq 1 9)
     abbr --add $i "prevd $i"
@@ -7,7 +16,10 @@ end
 abbr --add al sudo apt list
 abbr --add alr "sudo apt list | rg"
 abbr --add c clear
+abbr --add dbs deb-get search
+abbr --add dgi sudo deb-get install
 abbr --add di sudo dpkg -i
+abbr --add dlr "deb-get list --installed | rg"
 abbr --add dsh npx @deepseek-ai/dsh web
 abbr --add fl flatpak list
 abbr --add flr "flatpak list | rg"
