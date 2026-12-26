@@ -495,6 +495,26 @@ function up -d "根据系统已安装的包管理器统一更新系统和工具"
     if type -q deb-get
         __up_banner $step "deb-get Update & Upgrade"
         sudo env DISABLE_APT=y deb-get update; and sudo env DISABLE_APT=y deb-get upgrade --dg-only
+
+        # 清理已卸载 deb-get 软件的缓存（仅清理不在 /etc/deb-get/installed 中的包）
+        set -l dg_installed (string split ' ' -f1 < /etc/deb-get/installed 2>/dev/null)
+        for f in /var/cache/deb-get/*.json_extract /var/cache/deb-get/*.html
+            test -e "$f"; or continue
+            set -l app (basename -- "$f")
+            set app (string replace -r '\.json_extract$' '' -- "$app")
+            set app (string replace -r '\.html$' '' -- "$app")
+            if not contains -- "$app" $dg_installed
+                sudo rm -f "$f" "$f.etag" "$f.mode"
+            end
+        end
+        for f in /var/cache/deb-get/*.deb
+            test -e "$f"; or continue
+            set -l app (dpkg-deb -f "$f" Package 2>/dev/null)
+            if test -n "$app"; and not contains -- "$app" $dg_installed
+                sudo rm -f "$f"
+            end
+        end
+
         set step (math $step + 1)
         echo ""
     end
