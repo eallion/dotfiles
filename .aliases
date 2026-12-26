@@ -162,6 +162,15 @@ up() {
         step=$((step + 1))
         echo ""
     fi
+
+    if command -v npx >/dev/null 2>&1 && npx --no-install skills --version >/dev/null 2>&1; then
+        printf '┌──────────────────────────────────────────────────────────────────────────────┐\n'
+        printf '│ %-76s │\n' "$step. npx skills Update"
+        printf '└──────────────────────────────────────────────────────────────────────────────┘\n'
+        npx skills update -g
+        step=$((step + 1))
+        echo ""
+    fi
 }
 
 if command -v trash >/dev/null 2>&1; then

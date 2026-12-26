@@ -731,6 +731,14 @@ function up -d "根据系统已安装的包管理器统一更新系统和工具"
         echo ""
     end
 
+    # 7. npx skills
+    if type -q npx; and npx --no-install skills --version >/dev/null 2>&1
+        __up_banner $step "npx skills Update"
+        npx skills update -g
+        set step (math $step + 1)
+        echo ""
+    end
+
     functions -e __up_banner __up_fisher_update
 end
 
